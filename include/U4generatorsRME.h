@@ -386,7 +386,7 @@ namespace u4
       for (int i = 0; i < RME.rows(); i++)
         for (int j = 0; j < RME.cols(); j++)
           RME(i, j) *= phase;
-      RME.transpose();
+      RME.transposeInPlace();
       bra_zeta = new_bra_zeta;
       ket_zeta = new_ket_zeta;
     }
