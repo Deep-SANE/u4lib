@@ -22,12 +22,15 @@ rows mean `[n13,n23,n33]`; labels are explicit rather than implicit row offsets.
 - `recoupling.dat`:
   `U6multi:A:B:C:total:AB:etaAB:etaAB_C:BC:etaBC:etaA_BC:`;
   `Z6multi:A:B:C:total:AB:etaAB:etaAB_C:AC:etaAC:etaAC_B:`;
-  `U9multi:(1,0,1):total:AB:CD:etaAB:etaCD:etaAB_CD:AC:BD:etaAC:etaBD:etaAC_BD:`.
-  U9 has four external adjoints. Labels give left then right channels, while
+  `U9multi:(1,0,1):total:AB:CD:etaAB:etaCD:etaAB_CD:AC:BD:etaAC:etaBD:etaAC_BD:`;
+  `U9multi4:A:B:C:D:total:AB:CD:etaAB:etaCD:etaAB_CD:AC:BD:etaAC:etaBD:etaAC_BD:`.
+  U9 has four external adjoints (`U9multi`) or four general external irreps
+  (`U9multi4`). Labels give left then right channels, while
   the structured C++ accessor uses the axis order
   `(etaAC,etaBD,etaAB_CD,etaAB,etaCD,etaAC_BD)`.
-  `U6dimension:A:B:C:total:`, `Z6dimension:A:B:C:total:` and
-  `U9dimension:(1,0,1):total:` document complete channel dimensions.
+  `U6dimension:A:B:C:total:`, `Z6dimension:A:B:C:total:`,
+  `U9dimension:(1,0,1):total:` and `U9dimension4:A:B:C:D:total:` document
+  complete channel dimensions.
   `scalar:U6:`, `scalar:Z6:`, `scalar:U9:` are analytic +1 identities.
 
 ## Complete recoupling matrices
@@ -37,8 +40,10 @@ rows mean `[n13,n23,n33]`; labels are explicit rather than implicit row offsets.
 | U6/Z6 | three (1,0,1) | (2,1,0) | 6 x 6 |
 | U6/Z6 | three (1,0,1) | (1,0,1) | 9 x 9 |
 | U6/Z6 | (1,1,1), (1,0,1), (1,0,1) | (1,1,1) | 18 x 18 |
+| U6/Z6 | (1,1,1), (1,1,1), (1,0,0) | (1,0,0) | 4 x 4 |
 | U9 | four (1,0,1) | (0,0,0) | 9 x 9 |
 | U9 | four (1,0,1) | (1,0,1) | 43 x 43 |
+| U9 | (1,1,1), (1,1,1), (1,0,0), (0,0,1) | (0,0,0) | 4 x 4 |
 
 The first and fourth rows contain the exact tutorial blocks. The full matrices
 also include every other allowed intermediate irrep and multiplicity index;
@@ -119,3 +124,12 @@ across five executables, including exhaustive basis checks over the 216 allowed
 Dynkin triples. An altered reference in an isolated temporary directory caused
 a failing comparison and nonzero executable exit status. A subsequent make
 dry run confirmed that every test executable is scheduled for recompilation.
+
+After adding the LOBPCG-scale couplings `(2,1,0)x(0,1,2)->(0,0,0)`,
+`(1,1,1)x(1,1,1)->(1,0,1)`, `(2,0,2)x(2,0,2)->(1,0,1)`, the
+`(1,1,1)x(1,1,1)x(1,0,0)->(1,0,0)` U6/Z6 and
+`(1,1,1)x(1,1,1)x(1,0,0)x(0,0,1)->(0,0,0)` U9 recouplings, and
+`test_nullspace.cpp`, all six executables passed 290 labeled checks with
+`NULLSPACE_SOLVER=krans` (289 with `NULLSPACE_SOLVER=qr`) against 7,828
+documented values. All 7,100 previously tracked entries were preserved
+verbatim and verified within tolerance.

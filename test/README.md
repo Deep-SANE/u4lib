@@ -6,7 +6,7 @@ From the u4lib root, after `make config`:
 make test
 ```
 
-Every invocation recompiles all five `test_*.cpp` executables into `bin/test/`
+Every invocation recompiles all six `test_*.cpp` executables into `bin/test/`
 and runs them. `make -j2 test` permits parallel compilation; all executables
 finish building before execution starts. The suite inherits the configured
 compiler, null-space solver (dense QR by default) and Wigner backend (libwignernj) and
@@ -16,7 +16,8 @@ library functions. There is no test-specific solver selection.
 Each case prints what is being tested and `[PASS]` or `[FAIL]`. Comparisons with
 saved data say “against documented values”; no coefficient values are dumped,
 even on failure. Failures identify the case, reference label or identity.
-Each executable reports totals, followed by an overall result. A failed check,
+Each executable reports totals, followed by an overall summary table printed by
+`run_tests.sh`. A failed check,
 exception, crashed executable or compilation error gives a nonzero make exit
 status. Other executables still run after a test executable fails.
 
@@ -49,7 +50,21 @@ not Dynkin labels. Spin/isospin and magnetic labels are doubled integers:
   matrices with outer multiplicities, including the tutorial cases. Every
   matrix entry is checked against a saved signed value; complete rows and
   columns are checked for orthogonality. Channel counts and block dimensions
-  are checked too.
+  are checked too. Also includes complete 4x4 U6/Z6 matrices for
+  `(1,1,1) x (1,1,1) x (1,0,0) -> (1,0,0)` and a 4x4 U9 matrix for
+  `(1,1,1) x (1,1,1) x (1,0,0) x (0,0,1) -> (0,0,0)`, whose internal `WigU4U3`
+  calls cross the `krans` LOBPCG routing thresholds.
+- `test_nullspace.cpp`: directly targets the `krans` LOBPCG null-space route
+  (`mat.size() >= 10000` and `cols > 5 * nullity`) across both null-space paths
+  in the library: `E34E23E12` for canonical couplings up to
+  `(3,1,1) x (1,1,3) -> (0,0,0)` (~2.1M entries) and `(1,0,1)` (~1.15M entries,
+  `eta=3`), and `STprojection` for large-irrep physical transformations
+  `(4,3,2)/(2,3,4)`, `(3,3,3)`, `(4,2,4)` (including `RME_U` `tt=-2` transpose),
+  and `(3,4,3)` (`zeta=4,6`). When built with `NULLSPACE_SOLVER=krans`, it
+  invokes `krans::solvers::find_nullspace_lobpcg` directly with a fixed RNG
+  seed to verify convergence without silent QR fallback, compares every entry
+  against QR, and checks OpenMP thread safety of concurrent `null_space_krans`
+  calls.
 
 The coefficient cases are representative rather than exhaustive tensor
 products of all 216 irreps. Physical transformations at the largest joint
@@ -70,6 +85,9 @@ checks use a fixed documented selection instead of silently skipping cases.
 | (5,0,0) | (1,0,1) | (5,0,0) | P1 boundary |
 | (0,0,5) | (1,0,1) | (0,0,5) | P3 boundary and conjugate branch |
 | (0,5,0) | (1,0,1) | (0,5,0) | P2 boundary |
+| (2,1,0) | (0,1,2) | (0,0,0) | LOBPCG-scale singlet (`E34E23E12` 144x75) |
+| (1,1,1) | (1,1,1) | (1,0,1) | LOBPCG-scale coupling with `eta=3` (156x102) |
+| (2,0,2) | (2,0,2) | (1,0,1) | LOBPCG-scale coupling with `eta=2` (224x130) |
 
 Exact tutorial blocks are included in the complete tables and receive extra
 checks that their advertised multiplicities are actually nontrivial:
@@ -85,12 +103,14 @@ Physical conjugation selection:
 
 - Tutorial: three adjoints `(1,0,1)` with total `(2,1,0)`; includes
   AB=`[3100]`, BC=`[2110]`, AC=`[2200]` and every other allowed channel.
-- Additional U6/Z6: three adjoints with total adjoint, and
-  `(1,1,1) x (1,0,1) x (1,0,1)` with total `(1,1,1)`.
+- Additional U6/Z6: three adjoints with total adjoint,
+  `(1,1,1) x (1,0,1) x (1,0,1)` with total `(1,1,1)`, and
+  `(1,1,1) x (1,1,1) x (1,0,0)` with total `(1,0,0)` (LOBPCG-scale `WigU4U3`).
 - Tutorial U9: four adjoints to the scalar, including the full block in
   which all four pair intermediates are adjoints.
 - Additional U9: four adjoints to the adjoint, with multiplicities on the
-  pair-coupling and final-coupling axes.
+  pair-coupling and final-coupling axes, plus
+  `(1,1,1) x (1,1,1) x (1,0,0) x (0,0,1)` to `(0,0,0)` (LOBPCG-scale `WigU4U3`).
 
 ## Tolerances and data
 

@@ -89,6 +89,7 @@ namespace test
         return;
       }
       auto it = expected.find(label);
+      require(it != expected.end(), "Missing documented value: " + label);
       std::ostringstream msg;
       msg << "Documented-value mismatch: " << label << " actual=" << value << " expected=" << it->second << " diff=" << std::abs(value - it->second);
       near(value, it->second, msg.str());
@@ -156,7 +157,11 @@ namespace test
         {{1, 0, 0}, {0, 0, 1}, {1, 0, 1}}, {{1, 0, 1}, {1, 1, 1}, {1, 1, 1}},
         {{1, 1, 1}, {1, 1, 1}, {1, 2, 1}}, {{1, 0, 1}, {1, 0, 1}, {1, 0, 1}},
         {{2, 1, 0}, {1, 0, 1}, {2, 1, 0}}, {{5, 0, 0}, {1, 0, 1}, {5, 0, 0}},
-        {{0, 0, 5}, {1, 0, 1}, {0, 0, 5}}, {{0, 5, 0}, {1, 0, 1}, {0, 5, 0}}};
+        {{0, 0, 5}, {1, 0, 1}, {0, 0, 5}}, {{0, 5, 0}, {1, 0, 1}, {0, 5, 0}},
+        // Couplings whose E34E23E12 null-space system crosses the krans
+        // LOBPCG routing thresholds (size >= 10000 and cols > 5 * eta):
+        {{2, 1, 0}, {0, 1, 2}, {0, 0, 0}}, {{1, 1, 1}, {1, 1, 1}, {1, 0, 1}},
+        {{2, 0, 2}, {2, 0, 2}, {1, 0, 1}}};
   }
   inline std::string label(const Coupling& x)
   {
