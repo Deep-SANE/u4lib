@@ -42,6 +42,7 @@
 
 #include "U4basis.h"
 #include "U4decomposition.h"
+#include "internal/U4analytical.h"
 
 #ifdef TIME_WIGU4U3   // flag in Definitions.h (pulled in via U4basis.h)
 #include <chrono>
@@ -234,6 +235,28 @@ namespace u4
     int size() const { return map_.size(); }
 
     const auto& matrix() const { return coeffs_; }
+
+    // Iterate over every stored 1x1 block in a multiplicity-free (eta=1, rho=1)
+    // table, unpacking the U(3) subgroup triples directly from map_.
+    template <typename Fn>
+    void for_each_scalar_block(Fn&& fn) const
+    {
+      assert(etamax_ == 1);
+      for (const auto& [k, row] : map_)
+      {
+        const uint64_t k1 = k.first;
+        const u3::irrep u3a(static_cast<int>((k1 >> 56) & 0xFFu),
+                            static_cast<int>((k1 >> 48) & 0xFFu),
+                            static_cast<int>((k1 >> 40) & 0xFFu));
+        const u3::irrep u3b(static_cast<int>((k1 >> 32) & 0xFFu),
+                            static_cast<int>((k1 >> 24) & 0xFFu),
+                            static_cast<int>((k1 >> 16) & 0xFFu));
+        const u3::irrep u3c(static_cast<int>((k1 >> 8) & 0xFFu),
+                            static_cast<int>(k1 & 0xFFu),
+                            static_cast<int>(k.second));
+        fn(u3a, u3b, u3c, coeffs_(row, 0));
+      }
+    }
   };
 
   // expansion of a coupled gelfand basis state (u4c) in terms of those
@@ -638,50 +661,60 @@ namespace u4
     std::vector<std::pair<int, int>> indices =
         expand_to_uncoupled(gArr3[0], gArr1, gArr2);
 
-    auto mat = E34E23E12(gArr1, gArr2, indices);
+    Eigen::MatrixXd nullspace;
+    if (static_cast<int>(indices.size()) == etamax)
+    {
+      // Stretched highest weight: the weight space dimension equals the outer
+      // multiplicity, so the raising equations vanish identically.
+      nullspace = Eigen::MatrixXd::Identity(etamax, etamax);
+    }
+    else
+    {
+      auto mat = E34E23E12(gArr1, gArr2, indices);
 
 #ifdef U4LIB_TIME_LOG
-    auto t0 = std::chrono::high_resolution_clock::now();
+      auto t0 = std::chrono::high_resolution_clock::now();
 #endif
 
 #ifdef U4LIB_NULLSPACE_LOG
-    std::cout << "mat: " << mat.rows() << " x " << mat.cols() << std::endl;
-    std::cout << "\telements: " << mat.rows() * mat.cols() << std::endl;
+      std::cout << "mat: " << mat.rows() << " x " << mat.cols() << std::endl;
+      std::cout << "\telements: " << mat.rows() * mat.cols() << std::endl;
 
 #ifdef NULLSPACE_SPARSE
-    long nnz = mat.nonZeros();
+      long nnz = mat.nonZeros();
 #else
-    long nnz = 0;
-    for (auto x : mat.reshaped())
-      if (x != 0.0)
-        nnz++;
+      long nnz = 0;
+      for (auto x : mat.reshaped())
+        if (x != 0.0)
+          nnz++;
 #endif
-    std::cout << "\tnonzero elements: " << nnz << std::endl;
+      std::cout << "\tnonzero elements: " << nnz << std::endl;
 #endif
 
 #if defined(NULLSPACE_SOLVER_KRANS)
-    Eigen::MatrixXd nullspace = utils::null_space_krans(mat, etamax);
+      nullspace = utils::null_space_krans(mat, etamax);
 #else
-    Eigen::MatrixXd nullspace = utils::null_space(mat);
+      nullspace = utils::null_space(mat);
 #endif
 
 #ifdef U4LIB_NULLSPACE_LOG
-    std::cout << "nullspace: " << nullspace.rows() << " x " << nullspace.cols()
-              << std::endl;
-    std::cout << "\telements: " << nullspace.rows() * nullspace.cols()
-              << std::endl;
-    nnz = 0;
-    for (auto x : nullspace.reshaped())
-      if (x != 0.0)
-        nnz++;
-    std::cout << "\tnonzero elements: " << nnz << std::endl;
+      std::cout << "nullspace: " << nullspace.rows() << " x " << nullspace.cols()
+                << std::endl;
+      std::cout << "\telements: " << nullspace.rows() * nullspace.cols()
+                << std::endl;
+      nnz = 0;
+      for (auto x : nullspace.reshaped())
+        if (x != 0.0)
+          nnz++;
+      std::cout << "\tnonzero elements: " << nnz << std::endl;
 #endif
 
 #ifdef U4LIB_TIME_LOG
-    auto t1 = std::chrono::high_resolution_clock::now();
-    std::chrono::duration<double> duration = t1 - t0;
-    std::cerr << "null_space time: " << duration.count() << " [s]" << std::endl;
+      auto t1 = std::chrono::high_resolution_clock::now();
+      std::chrono::duration<double> duration = t1 - t0;
+      std::cerr << "null_space time: " << duration.count() << " [s]" << std::endl;
 #endif
+    }
     /*
         for (int i = 0; i < indices.size(); i++)
         {
@@ -2647,6 +2680,494 @@ namespace u4
     return coeffs;
   }
 
+  namespace detail
+  {
+    // True when normalized multiplicity-1 U(4) triple (A, B -> C) has a direct
+    // factorial-free closed form in build_analytic_wigu4u3.
+    inline bool is_analytic_wigu4u3(const u4::irrep& A, const u4::irrep& B,
+                                    const u4::irrep& C)
+    {
+      if (is_scalar(A) || is_scalar(B) || is_scalar(C)) return true;
+      if ((B.P1() == 1 && B.P2() == 0 && B.P3() == 0) ||
+          (B.P1() == 0 && B.P2() == 0 && B.P3() == 1))
+        return true;
+      if (A.P2() == 0 && A.P3() == 0 && B.P2() == 0 && B.P3() == 0 &&
+          A.P1() + B.P1() <= 127)
+        return true;
+      if (A.P1() == 0 && A.P2() == 0 && B.P1() == 0 && B.P2() == 0 &&
+          A.P3() + B.P3() <= 127)
+        return true;
+      return false;
+    }
+
+    // Build a normalized multiplicity-1 WigU4U3_coeffs directly from verified
+    // factorial-free closed forms (scalars, Baird-Biedenharn fund/antifund,
+    // two 1-row / dual 1-row irreps via a single SU(2) CG).
+    inline WigU4U3_coeffs build_analytic_wigu4u3(const u4::irrep& A,
+                                                 const u4::irrep& B,
+                                                 const u4::irrep& C)
+    {
+      WigU4U3_coeffs coeffs(A, B, C, 1);
+
+      // 1. Left scalar (0,0,0) x B -> B == +1.
+      if (is_scalar(A))
+      {
+        const u3::irrep z3(0, 0, 0);
+        for (int q1 = B.n14(); q1 >= B.n24(); --q1)
+          for (int q2 = B.n24(); q2 >= B.n34(); --q2)
+            for (int q3 = B.n34(); q3 >= 0; --q3)
+            {
+              const u3::irrep u3b(q1, q2, q3);
+              auto [ins, blk] = coeffs.push(z3, u3b, u3b);
+              (void)ins;
+              blk(0, 0) = 1.0;
+            }
+        return coeffs;
+      }
+
+      // 2. Right scalar A x (0,0,0) -> A == +1.
+      if (is_scalar(B))
+      {
+        const u3::irrep z3(0, 0, 0);
+        for (int q1 = A.n14(); q1 >= A.n24(); --q1)
+          for (int q2 = A.n24(); q2 >= A.n34(); --q2)
+            for (int q3 = A.n34(); q3 >= 0; --q3)
+            {
+              const u3::irrep u3a(q1, q2, q3);
+              auto [ins, blk] = coeffs.push(u3a, z3, u3a);
+              (void)ins;
+              blk(0, 0) = 1.0;
+            }
+        return coeffs;
+      }
+
+      // 3. Output scalar A x A* -> (0,0,0):
+      //    (-1)^(n14a + n34a - q1 - q3) * sqrt(dim(u3a) / dim(A)).
+      if (is_scalar(C))
+      {
+        const u3::irrep z3(0, 0, 0);
+        const double inv_dim = 1.0 / static_cast<double>(A.dim());
+        for (int q1 = A.n14(); q1 >= A.n24(); --q1)
+          for (int q2 = A.n24(); q2 >= A.n34(); --q2)
+            for (int q3 = A.n34(); q3 >= 0; --q3)
+            {
+              const u3::irrep u3a(q1, q2, q3);
+              const u3::irrep u3b(A.n14() - q3, A.n14() - q2, A.n14() - q1);
+              auto [ins, blk] = coeffs.push(u3a, u3b, z3);
+              (void)ins;
+              blk(0, 0) =
+                  sign_pow(A.n14() + A.n34() - q1 - q3) *
+                  std::sqrt(static_cast<double>(u3a.dim()) * inv_dim);
+            }
+        return coeffs;
+      }
+
+      // 4. Fundamental A x (1,0,0) -> C (Baird-Biedenharn hook-difference).
+      if (B.P1() == 1 && B.P2() == 0 && B.P3() == 0)
+      {
+        const int r =
+            (C.P1() == A.P1() + 1 && C.P2() == A.P2() && C.P3() == A.P3()) ? 1
+          : (C.P1() == A.P1() - 1 && C.P2() == A.P2() + 1 && C.P3() == A.P3()) ? 2
+          : (C.P1() == A.P1() && C.P2() == A.P2() - 1 && C.P3() == A.P3() + 1) ? 3
+                                                                                : 4;
+        const int d4 = (r == 4) ? 1 : 0;
+        const int p[4] = {A.n14(), A.n24(), A.n34(), 0};
+        const double P[4] = {static_cast<double>(p[0] + 3),
+                             static_cast<double>(p[1] + 2),
+                             static_cast<double>(p[2] + 1), 0.0};
+        double den_p = 1.0;
+        for (int k = 0; k < 4; ++k)
+          if (k != r - 1) den_p *= std::fabs(P[r - 1] - P[k]);
+
+        const u3::irrep u3b0(0, 0, 0), u3b1(1, 0, 0);
+        for (int q1 = p[0]; q1 >= p[1]; --q1)
+          for (int q2 = p[1]; q2 >= p[2]; --q2)
+            for (int q3 = p[2]; q3 >= 0; --q3)
+            {
+              const double Q[3] = {static_cast<double>(q1 + 2),
+                                   static_cast<double>(q2 + 1),
+                                   static_cast<double>(q3)};
+              const u3::irrep u3a(q1, q2, q3);
+
+              // s = 4: u3b = (0,0,0), u3c = q - d4 (sign always +1)
+              const int c4[3] = {q1 - d4, q2 - d4, q3 - d4};
+              if (c4[2] >= 0 && c4[0] <= C.n14() && c4[0] >= C.n24() &&
+                  c4[1] <= C.n24() && c4[1] >= C.n34() && c4[2] <= C.n34())
+              {
+                double num = 1.0;
+                for (int k = 0; k < 3; ++k) num *= std::fabs(P[r - 1] - Q[k]);
+                const double val = std::sqrt(num / den_p);
+                auto [ins, blk] =
+                    coeffs.push(u3a, u3b0, u3::irrep(c4[0], c4[1], c4[2]));
+                (void)ins;
+                blk(0, 0) = (std::fabs(val) < 1e-14) ? 0.0 : val;
+              }
+
+              // s = 1, 2, 3: u3b = (1,0,0), u3c = q + e_s - d4
+              for (int s = 1; s <= 3; ++s)
+              {
+                const int cq[3] = {q1 + (s == 1) - d4, q2 + (s == 2) - d4,
+                                   q3 + (s == 3) - d4};
+                if (cq[0] < cq[1] || cq[1] < cq[2] || cq[2] < 0) continue;
+                if (cq[0] > C.n14() || cq[0] < C.n24() || cq[1] > C.n24() ||
+                    cq[1] < C.n34() || cq[2] > C.n34())
+                  continue;
+                double num = 1.0, den = den_p;
+                for (int k = 0; k < 4; ++k)
+                  if (k != r - 1) num *= std::fabs(P[k] - Q[s - 1] - 1.0);
+                for (int k = 0; k < 3; ++k)
+                  if (k != s - 1)
+                  {
+                    num *= std::fabs(P[r - 1] - Q[k]);
+                    den *= std::fabs(Q[k] - Q[s - 1] - 1.0);
+                  }
+                const double sgn = (s < r) ? -1.0 : 1.0;
+                const double val = sgn * std::sqrt(num / den);
+                auto [ins, blk] =
+                    coeffs.push(u3a, u3b1, u3::irrep(cq[0], cq[1], cq[2]));
+                (void)ins;
+                blk(0, 0) = (std::fabs(val) < 1e-14) ? 0.0 : val;
+              }
+            }
+        return coeffs;
+      }
+
+      // 5. Antifundamental A x (0,0,1) -> C (Baird-Biedenharn hook-difference).
+      if (B.P1() == 0 && B.P2() == 0 && B.P3() == 1)
+      {
+        const int r =
+            (C.P1() == A.P1() - 1 && C.P2() == A.P2() && C.P3() == A.P3()) ? 1
+          : (C.P1() == A.P1() + 1 && C.P2() == A.P2() - 1 && C.P3() == A.P3()) ? 2
+          : (C.P1() == A.P1() && C.P2() == A.P2() + 1 && C.P3() == A.P3() - 1) ? 3
+                                                                                : 4;
+        const int d4 = (r == 4) ? 1 : 0;
+        const int p[4] = {A.n14(), A.n24(), A.n34(), 0};
+        const double P[4] = {static_cast<double>(p[0] + 3),
+                             static_cast<double>(p[1] + 2),
+                             static_cast<double>(p[2] + 1), 0.0};
+        double den_p = 1.0;
+        for (int k = 0; k < 4; ++k)
+          if (k != r - 1) den_p *= std::fabs(P[r - 1] - P[k]);
+        auto sgn_af = [](int rr, int ss) -> double
+        {
+          if (ss == rr) return 1.0;
+          return (ss > rr) ? sign_pow(ss - rr) : sign_pow(rr - ss - 1);
+        };
+
+        const u3::irrep u3b4(1, 1, 1), u3bs(1, 1, 0);
+        for (int q1 = p[0]; q1 >= p[1]; --q1)
+          for (int q2 = p[1]; q2 >= p[2]; --q2)
+            for (int q3 = p[2]; q3 >= 0; --q3)
+            {
+              const double Q[3] = {static_cast<double>(q1 + 2),
+                                   static_cast<double>(q2 + 1),
+                                   static_cast<double>(q3)};
+              const u3::irrep u3a(q1, q2, q3);
+
+              // s = 4: u3b = (1,1,1), u3c = q + d4
+              const int c4[3] = {q1 + d4, q2 + d4, q3 + d4};
+              if (c4[0] <= C.n14() && c4[0] >= C.n24() && c4[1] <= C.n24() &&
+                  c4[1] >= C.n34() && c4[2] <= C.n34())
+              {
+                double num = 1.0;
+                for (int k = 0; k < 3; ++k)
+                  num *= std::fabs(P[r - 1] - Q[k] - 1.0);
+                const double val = sgn_af(r, 4) * std::sqrt(num / den_p);
+                auto [ins, blk] =
+                    coeffs.push(u3a, u3b4, u3::irrep(c4[0], c4[1], c4[2]));
+                (void)ins;
+                blk(0, 0) = (std::fabs(val) < 1e-14) ? 0.0 : val;
+              }
+
+              // s = 1, 2, 3: u3b = (1,1,0), u3c = q - e_s + d4
+              for (int s = 1; s <= 3; ++s)
+              {
+                const int cq[3] = {q1 - (s == 1) + d4, q2 - (s == 2) + d4,
+                                   q3 - (s == 3) + d4};
+                if (cq[0] < cq[1] || cq[1] < cq[2] || cq[2] < 0) continue;
+                if (cq[0] > C.n14() || cq[0] < C.n24() || cq[1] > C.n24() ||
+                    cq[1] < C.n34() || cq[2] > C.n34())
+                  continue;
+                double num = 1.0, den = den_p;
+                for (int k = 0; k < 4; ++k)
+                  if (k != r - 1) num *= std::fabs(P[k] - Q[s - 1]);
+                for (int k = 0; k < 3; ++k)
+                  if (k != s - 1)
+                  {
+                    num *= std::fabs(P[r - 1] - Q[k] - 1.0);
+                    den *= std::fabs(Q[k] - Q[s - 1] + 1.0);
+                  }
+                const double val = sgn_af(r, s) * std::sqrt(num / den);
+                auto [ins, blk] =
+                    coeffs.push(u3a, u3bs, u3::irrep(cq[0], cq[1], cq[2]));
+                (void)ins;
+                blk(0, 0) = (std::fabs(val) < 1e-14) ? 0.0 : val;
+              }
+            }
+        return coeffs;
+      }
+
+      // 6. Two 1-row irreps (a,0,0) x (b,0,0) -> (a+b-2k, k, 0): single SU(2) CG.
+      auto& cgcs = utils::cgcs();
+      if (A.P2() == 0 && A.P3() == 0 && B.P2() == 0 && B.P3() == 0)
+      {
+        const int a = A.P1(), b = B.P1(), k = C.P2();
+        const int J = a + b - 2 * k;
+        const int M = a - b;
+        for (int pa = 0; pa <= a; ++pa)
+          for (int pb = 0; pb <= b; ++pb)
+          {
+            const int sum = pa + pb;
+            const int n23_lo = std::max(0, sum - C.n14());
+            const int n23_hi = std::min({C.n24(), pa, pb});
+            for (int n23c = n23_lo; n23c <= n23_hi; ++n23c)
+            {
+              const int n13c = sum - n23c;
+              if (n13c < C.n24() || n13c > C.n14()) continue;
+              const double cgc = cgcs.get({n13c - n23c, a + b - n13c - n23c, J,
+                                           pa - pb, (a - pa) - (b - pb), M});
+              auto [ins, blk] = coeffs.push(u3::irrep(pa, 0, 0),
+                                            u3::irrep(pb, 0, 0),
+                                            u3::irrep(n13c, n23c, 0));
+              (void)ins;
+              blk(0, 0) = (std::fabs(cgc) < 1e-14) ? 0.0 : cgc;
+            }
+          }
+        return coeffs;
+      }
+
+      // 7. Two dual 1-row irreps (0,0,a) x (0,0,b) -> (0, k, a+b-2k).
+      {
+        const int a = A.P3(), b = B.P3(), k = C.P2();
+        const int J = a + b - 2 * k;
+        const int M = a - b;
+        for (int n33a = a; n33a >= 0; --n33a)
+          for (int n33b = b; n33b >= 0; --n33b)
+          {
+            const int pa = a - n33a, pb = b - n33b;
+            const int sum = pa + pb;
+            for (int n23c = C.n24(); n23c >= C.n34(); --n23c)
+            {
+              const int n23cs = C.n14() - n23c;
+              const int n13cs = sum - n23cs;
+              const int n33c = C.n14() - n13cs;
+              if (n33c < 0 || n33c > C.n34()) continue;
+              const u3::irrep u3a(a, a, n33a), u3b(b, b, n33b),
+                  u3c(C.n14(), n23c, n33c);
+              if (u3::Rho(u3a, u3b, u3c) == 0) continue;
+              const double cgc =
+                  cgcs.get({n13cs - n23cs, a + b - n13cs - n23cs, J, pa - pb,
+                            (a - pa) - (b - pb), M});
+              const double val = sign_pow(n23c - C.n34()) * cgc;
+              auto [ins, blk] = coeffs.push(u3a, u3b, u3c);
+              (void)ins;
+              blk(0, 0) = (std::fabs(val) < 1e-14) ? 0.0 : val;
+            }
+          }
+        return coeffs;
+      }
+    }
+
+    // Orbit-invariant check that every U(3) subgroup coupling inside (A, B -> C)
+    // has outer multiplicity rho <= 1, so the 12-fold scalar S_3 x Z_2 remap
+    // applies cleanly without subgroup multiplicity mixing.
+    inline bool is_u4_triple_rho_free(const u4::irrep& A, const u4::irrep& B,
+                                      const u4::irrep& C)
+    {
+      auto is_1row_or_dual = [](const u4::irrep& r)
+      { return (r.P1() + r.P2() == 0) || (r.P2() + r.P3() == 0); };
+      if (is_1row_or_dual(A) || is_1row_or_dual(B) || is_1row_or_dual(C))
+        return true;
+
+      auto collect_mixed = [](const u4::irrep& r)
+      {
+        std::vector<std::pair<int, int>> out;
+        for (int q1 = r.n14(); q1 >= r.n24(); --q1)
+          for (int q2 = std::min(r.n24(), q1 - 1); q2 >= r.n34(); --q2)
+            for (int q3 = std::min(r.n34(), q2 - 1); q3 >= 0; --q3)
+              out.emplace_back(q1 - q2, q2 - q3);
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+        return out;
+      };
+      const auto sa = collect_mixed(A);
+      if (sa.empty()) return true;
+      const auto sb = collect_mixed(B);
+      if (sb.empty()) return true;
+      const auto sc = collect_mixed(C);
+      if (sc.empty()) return true;
+
+      for (const auto& [la, ma] : sa)
+        for (const auto& [lb, mb] : sb)
+          for (const auto& [lc, mc] : sc)
+            if (su3::Rho(la, ma, lb, mb, lc, mc) > 1) return false;
+      return true;
+    }
+
+    inline void apply_wigu4_triple_step(char step, u4::irrep& A, u4::irrep& B,
+                                        u4::irrep& C)
+    {
+      if (step == 'S')
+      {
+        std::swap(A, B);
+      }
+      else if (step == 'X')
+      {
+        u4::irrep nB = C.conjugate(), nC = B.conjugate();
+        B = nB;
+        C = nC;
+      }
+      else if (step == 'K')
+      {
+        A = A.conjugate();
+        B = B.conjugate();
+        C = C.conjugate();
+      }
+    }
+
+    struct WigU4CanonChoice
+    {
+      u4::irrep cA, cB, cC;
+      int op; // 0 if already canonical
+    };
+
+    inline WigU4CanonChoice canonicalize_wigu4_12(const u4::irrep& A,
+                                                  const u4::irrep& B,
+                                                  const u4::irrep& C)
+    {
+      // Prefer any directly analytic orientation first, then LARGEST dim(C)
+      // so the two smallest irreps land in (A, B) and the HW weight space
+      // expand_to_uncoupled(HW(C), A, B) and E34E23E12 solve are minimal.
+      auto rank = [](const u4::irrep& x, const u4::irrep& y, const u4::irrep& z)
+      {
+        return std::tuple<int, int, uint32_t, uint32_t, uint32_t>(
+            is_analytic_wigu4u3(x, y, z) ? 0 : 1, -z.dim(), pack_su4(z),
+            pack_su4(x), pack_su4(y));
+      };
+
+      u4::irrep bestA = A, bestB = B, bestC = C;
+      auto best_r = rank(A, B, C);
+      int best_op = 0;
+
+      for (int op = 1; op < 12; ++op)
+      {
+        u4::irrep tA = A, tB = B, tC = C;
+        for (int s = 0; s < 4 && u3::detail::kWig12Steps[op][s] != 0; ++s)
+          apply_wigu4_triple_step(u3::detail::kWig12Steps[op][s], tA, tB, tC);
+        const auto r = rank(tA, tB, tC);
+        if (r < best_r)
+        {
+          best_r = r;
+          bestA = tA;
+          bestB = tB;
+          bestC = tC;
+          best_op = op;
+        }
+      }
+      if (bestA == A && bestB == B && bestC == C) best_op = 0;
+      return {bestA, bestB, bestC, best_op};
+    }
+
+    // Remap a multiplicity-free (eta=1, rho=1) canonical WigU4U3_coeffs table
+    // (cA, cB, cC) back to (dstA, dstB, dstC) by applying inv(op) in one pass.
+    inline WigU4U3_coeffs remap_wigu4u3_m1(const WigU4U3_coeffs& src,
+                                           const u4::irrep& cA,
+                                           const u4::irrep& cB,
+                                           const u4::irrep& cC,
+                                           const u4::irrep& dstA,
+                                           const u4::irrep& dstB,
+                                           const u4::irrep& dstC, int op)
+    {
+      WigU4U3_coeffs dst(dstA, dstB, dstC, 1);
+
+      char inv_steps[4];
+      int n_steps = 0;
+      for (int s = 3; s >= 0; --s)
+        if (u3::detail::kWig12Steps[op][s] != 0)
+          inv_steps[n_steps++] = u3::detail::kWig12Steps[op][s];
+
+      u4::irrep seqA[5], seqB[5], seqC[5];
+      seqA[0] = cA;
+      seqB[0] = cB;
+      seqC[0] = cC;
+      double const_scale = 1.0;
+      for (int s = 0; s < n_steps; ++s)
+      {
+        seqA[s + 1] = seqA[s];
+        seqB[s + 1] = seqB[s];
+        seqC[s + 1] = seqC[s];
+        if (inv_steps[s] == 'S')
+        {
+          const_scale *= phi4(seqA[s], seqB[s], seqC[s]);
+        }
+        else if (inv_steps[s] == 'X')
+        {
+          const_scale *= phi4(seqA[s], seqB[s], seqC[s]) *
+                         std::sqrt(static_cast<double>(seqB[s].dim()) /
+                                   static_cast<double>(seqC[s].dim()));
+        }
+        apply_wigu4_triple_step(inv_steps[s], seqA[s + 1], seqB[s + 1],
+                                seqC[s + 1]);
+      }
+
+      src.for_each_scalar_block(
+          [&](u3::irrep u3a, u3::irrep u3b, u3::irrep u3c, double val)
+          {
+            val *= const_scale;
+            for (int s = 0; s < n_steps; ++s)
+            {
+              const char st = inv_steps[s];
+              if (st == 'S')
+              {
+                val *= u3::detail::phi3(u3a, u3b, u3c);
+                std::swap(u3a, u3b);
+              }
+              else if (st == 'K')
+              {
+                const int pa =
+                    seqA[s].n14() + seqA[s].n34() - u3a.n13() - u3a.n33();
+                const int pb =
+                    seqB[s].n14() + seqB[s].n34() - u3b.n13() - u3b.n33();
+                const int pc =
+                    seqC[s].n14() + seqC[s].n34() - u3c.n13() - u3c.n33();
+                val *= sign_pow(pa + pb - pc);
+                u3a = u3::irrep(seqA[s].n14() - u3a.n33(),
+                                seqA[s].n14() - u3a.n23(),
+                                seqA[s].n14() - u3a.n13());
+                u3b = u3::irrep(seqB[s].n14() - u3b.n33(),
+                                seqB[s].n14() - u3b.n23(),
+                                seqB[s].n14() - u3b.n13());
+                u3c = u3::irrep(seqC[s].n14() - u3c.n33(),
+                                seqC[s].n14() - u3c.n23(),
+                                seqC[s].n14() - u3c.n13());
+              }
+              else // 'X'
+              {
+                const int pb =
+                    seqB[s].n14() + seqB[s].n34() - u3b.n13() - u3b.n33();
+                const int pc =
+                    seqC[s].n14() + seqC[s].n34() - u3c.n13() - u3c.n33();
+                val *= u3::detail::phi3(u3a, u3b, u3c) * sign_pow(pb - pc) *
+                       std::sqrt(static_cast<double>(u3c.dim()) /
+                                 static_cast<double>(u3b.dim()));
+                const u3::irrep new_b(seqC[s].n14() - u3c.n33(),
+                                      seqC[s].n14() - u3c.n23(),
+                                      seqC[s].n14() - u3c.n13());
+                const u3::irrep new_c(seqB[s].n14() - u3b.n33(),
+                                      seqB[s].n14() - u3b.n23(),
+                                      seqB[s].n14() - u3b.n13());
+                u3b = new_b;
+                u3c = new_c;
+              }
+            }
+            auto [ins, blk] = dst.push(u3a, u3b, u3c);
+            (void)ins;
+            blk(0, 0) = (std::fabs(val) < 1e-14) ? 0.0 : val;
+          });
+      return dst;
+    }
+  } // namespace detail
+
   // database for holding coupling coefficients
   class WigU4U3_db
   {
@@ -2782,18 +3303,41 @@ namespace u4
 
       std::shared_ptr<const WigU4U3_coeffs> result;
 
-#ifdef U4LIB_ENABLE_WIGU4U3_CACHE
-      auto producer = [&u4a, &u4b, &u4c, etamax](ht_key_type)
+      auto compute_miss = [this, &u4a, &u4b, &u4c, etamax]() -> ht_value_type
       {
+        if (etamax == 1)
+        {
+          if (detail::is_analytic_wigu4u3(u4a, u4b, u4c))
+          {
+            return std::make_shared<const WigU4U3_coeffs>(
+                detail::build_analytic_wigu4u3(u4a, u4b, u4c));
+          }
+          if (detail::is_u4_triple_rho_free(u4a, u4b, u4c))
+          {
+            const auto choice = detail::canonicalize_wigu4_12(u4a, u4b, u4c);
+            if (choice.op != 0)
+            {
+              auto src = get_coeffs(choice.cA, choice.cB, choice.cC);
+              assert(src);
+              return std::make_shared<const WigU4U3_coeffs>(
+                  detail::remap_wigu4u3_m1(*src, choice.cA, choice.cB,
+                                           choice.cC, u4a, u4b, u4c,
+                                           choice.op));
+            }
+          }
+        }
         return compute(u4a, u4b, u4c, etamax);
       };
+
+#ifdef U4LIB_ENABLE_WIGU4U3_CACHE
+      auto producer = [&compute_miss](ht_key_type) { return compute_miss(); };
 
       auto accessor = [&result](const auto& element)
       { result = element.second; };
 
       cache_.visit(ht_key, producer, accessor);
 #else
-      result = compute(u4a, u4b, u4c, etamax);
+      result = compute_miss();
 #endif
 
       return result;

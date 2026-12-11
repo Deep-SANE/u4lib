@@ -75,5 +75,58 @@ namespace test
                 // Its complete values were checked above under the explicit
                 // coupling labels.
               });
+
+    suite.run("Analytic WigU4U3 closed forms and 12-fold S3xZ2 symmetry",
+              [&]
+              {
+                // Compare wigU4U3db (analytic + 12-fold remap) against direct
+                // WigU4U3 solver across scalars, fund, antifund, 2x1-row,
+                // 2xdual-1-row, and non-analytic rho-free 12-element orbits.
+                std::vector<std::tuple<u4::irrep, u4::irrep, u4::irrep>> cases = {
+                    {{0, 0, 0}, {1, 1, 0}, {1, 1, 0}},
+                    {{1, 1, 0}, {0, 0, 0}, {1, 1, 0}},
+                    {{1, 1, 0}, {0, 1, 1}, {0, 0, 0}},
+                    {{1, 1, 0}, {1, 0, 0}, {2, 1, 0}},
+                    {{1, 1, 0}, {1, 0, 0}, {0, 2, 0}},
+                    {{1, 1, 0}, {1, 0, 0}, {1, 0, 1}},
+                    {{1, 0, 1}, {1, 0, 0}, {1, 0, 0}},
+                    {{1, 1, 0}, {0, 0, 1}, {0, 1, 0}},
+                    {{1, 1, 0}, {0, 0, 1}, {2, 0, 0}},
+                    {{1, 1, 0}, {0, 0, 1}, {1, 1, 1}},
+                    {{2, 0, 0}, {2, 0, 0}, {4, 0, 0}}, // 1-row k=0
+                    {{2, 0, 0}, {2, 0, 0}, {2, 1, 0}}, // 1-row k=1
+                    {{2, 0, 0}, {2, 0, 0}, {0, 2, 0}}, // 1-row k=2
+                    {{0, 0, 2}, {0, 0, 2}, {0, 0, 4}}, // dual 1-row k=0
+                    {{0, 0, 2}, {0, 0, 2}, {0, 2, 0}}, // dual 1-row k=2
+                    {{1, 1, 0}, {0, 1, 0}, {2, 0, 1}}, // non-analytic rho-free
+                };
+                for (const auto& [A, B, C] : cases)
+                {
+                  for (int op = 0; op < 12; ++op)
+                  {
+                    u4::irrep tA = A, tB = B, tC = C;
+                    for (int s = 0; s < 4 && u3::detail::kWig12Steps[op][s] != 0;
+                         ++s)
+                      u4::detail::apply_wigu4_triple_step(
+                          u3::detail::kWig12Steps[op][s], tA, tB, tC);
+                    auto ga = u4::gelfandBasis(tA), gb = u4::gelfandBasis(tB),
+                         gc = u4::gelfandBasis(tC);
+                    auto ref_tbl = u4::WigU4U3(tA, tB, tC, 1, -1, ga, gb, gc);
+                    auto db_tbl = u4::wigU4U3db().get_coeffs(tA, tB, tC);
+                    require(bool(db_tbl) && db_tbl->size() == ref_tbl.size(),
+                            "WigU4U3 analytic/12-fold size match");
+                    ref_tbl.for_each_scalar_block(
+                        [&](const u3::irrep& u3a, const u3::irrep& u3b,
+                            const u3::irrep& u3c, double rv)
+                        {
+                          auto blk = db_tbl->find_block(u3a, u3b, u3c);
+                          require(blk.size() == 1, "WigU4U3 block present");
+                          near(blk(0, 0), rv,
+                               "WigU4U3 analytic/12-fold vs solver", 1e-11,
+                               1e-11);
+                        });
+                  }
+                }
+              });
   }
 } // namespace test
