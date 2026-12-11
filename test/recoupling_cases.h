@@ -336,5 +336,42 @@ namespace test
                 check_tr(b, d, a, a, c, z, b, d, c);
                 check_tr(a, c, a, c, a, a, a, a, a);
               });
+    suite.run("U6/Z6 single-zero, Z6->U6 unification and 48-fold symmetry",
+              [&]
+              {
+                const std::vector<u4::gelfand> empty_g;
+                u4::irrep A(1, 0, 0), B(0, 1, 0), C(1, 0, 1);
+                auto [ABs, mAB] = u4::decomposition(A, B);
+                auto [BCs, mBC] = u4::decomposition(B, C);
+                for (size_t i = 0; i < ABs.size(); ++i)
+                {
+                  if (mAB[i] != 1) continue;
+                  auto AB = ABs[i];
+                  auto [ABCs, mABC] = u4::decomposition(AB, C);
+                  for (size_t k = 0; k < ABCs.size(); ++k)
+                  {
+                    if (mABC[k] != 1) continue;
+                    auto ABC = ABCs[k];
+                    for (size_t j = 0; j < BCs.size(); ++j)
+                    {
+                      if (mBC[j] != 1 || u4::Eta(A, BCs[j], ABC) != 1) continue;
+                      auto BC = BCs[j];
+                      double ref_v = u4::U6(A, empty_g, B, empty_g, ABC, empty_g,
+                                            C, empty_g, AB, empty_g, 1, 1, BC,
+                                            empty_g, 1, 1)(0, 0, 0, 0);
+                      double db_v = u4::u4u6db().get_U4U6(
+                          A, B, ABC, C, AB, 1, 1, BC, 1, 1)(0, 0, 0, 0);
+                      near(db_v, ref_v, "U4 U6 48-fold canonical vs solver");
+                    }
+                  }
+                }
+                // Verify Z6 -> U6 for m > 1: (1,0,1) x (1,0,1) x (1,0,1) -> (1,0,1)
+                u4::irrep o(1, 0, 1);
+                auto z_db = u4::u4z6db().get_U4Z6(o, o, o, o, o, 2, 2, o, 2, 2);
+                auto z_sol = u4::Z6(o, empty_g, o, empty_g, o, empty_g, o, empty_g,
+                                    o, empty_g, 2, 2, o, empty_g, 2, 2);
+                for (size_t idx = 0; idx < z_sol.size(); ++idx)
+                  near(z_db[idx], z_sol[idx], "U4 Z6->U6 unification m=2");
+              });
   }
 } // namespace test

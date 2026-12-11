@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <iostream>
+#include <span>
 #include <vector>
 
 #ifdef TIME_U4U6Z6
@@ -17,6 +18,7 @@
 
 #include "U4basis.h"
 #include "U4U3xU4U3.h"
+#include "internal/U4analytical.h"
 
 #include <so3Coeffs/SO3_CGC.h>
 #include <so3Coeffs/SO3_Racah.h>
@@ -132,6 +134,110 @@ namespace u4
               t3_buf.data(), static_cast<Eigen::Index>(n_rows),
               static_cast<Eigen::Index>(n_cols));
     }
+
+    // Closed-form U(4) U6 when one of the six irreps is SU(4)-scalar:
+    //   A=0, B=0, C=0            -> +I_m (all m)
+    //   AB=0 (m=1)               -> Phi_4(A*, C; BC) * sqrt(dim(BC)/(dim(A)*dim(C)))
+    //   BC=0 (m=1)               -> Phi_4(A, B; AB)  * sqrt(dim(AB)/(dim(A)*dim(B)))
+    //   ABC=0 (m=1)              -> +1
+    inline bool
+    try_u4u6_zero(const u4::irrep& A, const u4::irrep& B, const u4::irrep& ABC,
+                  const u4::irrep& C, const u4::irrep& AB, int eAB, int eAB_C,
+                  const u4::irrep& BC, int eBC, int eA_BC, U4U6<coeffs_t>& U)
+    {
+      if (is_scalar(A))
+      {
+        for (int r = 0; r < eAB_C; ++r) U(0, r, r, 0) = 1.0;
+        return true;
+      }
+      if (is_scalar(B))
+      {
+        for (int r = 0; r < eAB_C; ++r) U(0, r, 0, r) = 1.0;
+        return true;
+      }
+      if (is_scalar(C))
+      {
+        for (int r = 0; r < eAB; ++r) U(r, 0, 0, r) = 1.0;
+        return true;
+      }
+      if (eAB == 1 && eAB_C == 1 && eBC == 1 && eA_BC == 1)
+      {
+        if (is_scalar(AB))
+        {
+          U[0] = phi4(A.conjugate(), C, BC) *
+                 std::sqrt(static_cast<double>(BC.dim()) /
+                           (static_cast<double>(A.dim()) *
+                            static_cast<double>(C.dim())));
+          return true;
+        }
+        if (is_scalar(BC))
+        {
+          U[0] = phi4(A, B, AB) *
+                 std::sqrt(static_cast<double>(AB.dim()) /
+                           (static_cast<double>(A.dim()) *
+                            static_cast<double>(B.dim())));
+          return true;
+        }
+        if (is_scalar(ABC))
+        {
+          U[0] = 1.0;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // Closed-form U(4) Z6 when one of the six irreps is SU(4)-scalar:
+    //   B=0, C=0                 -> +I_m (all m)
+    //   A=0 (m=1)                -> Phi_4(B, C; ABC)
+    //   AB=0 (m=1)               -> +sqrt(dim(AC)/(dim(A)*dim(C)))
+    //   AC=0 (m=1)               -> +sqrt(dim(AB)/(dim(A)*dim(B)))
+    //   ABC=0 (m=1)              -> (-1)^(P1_B + P3_B) * Phi_4(A, B; AB)
+    // Note: A=0 with m > 1 is the interchange matrix Phi(B, C; ABC) itself.
+    inline bool
+    try_u4z6_zero(const u4::irrep& B, const u4::irrep& A, const u4::irrep& ABC,
+                  const u4::irrep& C, const u4::irrep& AB, int eAB, int eAB_C,
+                  const u4::irrep& AC, int eAC, int eAC_B, U4Z6<coeffs_t>& Z)
+    {
+      if (is_scalar(B))
+      {
+        for (int r = 0; r < eAB_C; ++r) Z(0, r, r, 0) = 1.0;
+        return true;
+      }
+      if (is_scalar(C))
+      {
+        for (int r = 0; r < eAB; ++r) Z(r, 0, 0, r) = 1.0;
+        return true;
+      }
+      if (eAB == 1 && eAB_C == 1 && eAC == 1 && eAC_B == 1)
+      {
+        if (is_scalar(A))
+        {
+          Z[0] = phi4(B, C, ABC);
+          return true;
+        }
+        if (is_scalar(AB))
+        {
+          Z[0] = std::sqrt(static_cast<double>(AC.dim()) /
+                           (static_cast<double>(A.dim()) *
+                            static_cast<double>(C.dim())));
+          return true;
+        }
+        if (is_scalar(AC))
+        {
+          Z[0] = std::sqrt(static_cast<double>(AB.dim()) /
+                           (static_cast<double>(A.dim()) *
+                            static_cast<double>(B.dim())));
+          return true;
+        }
+        if (is_scalar(ABC))
+        {
+          Z[0] = fs4(B) * phi4(A, B, AB);
+          return true;
+        }
+      }
+      return false;
+    }
   } // namespace detail
 
   // input by users: u4a, u4b, u4abc, u4c, u4ab, u4bc, all normalized
@@ -152,6 +258,13 @@ namespace u4
 
     auto& wigU4U3db = u4::wigU4U3db();
     auto& u3u6db = u3::u3u6db();
+
+    {
+      U4U6<coeffs_t> U_zero(etaABmax, etaAB_Cmax, etaBCmax, etaA_BCmax);
+      if (detail::try_u4u6_zero(u4A, u4B, u4ABC, u4C, u4AB, etaABmax,
+                                etaAB_Cmax, u4BC, etaBCmax, etaA_BCmax, U_zero))
+        return U_zero;
+    }
 
     // The four U4U3 tables used below are keyed by U(4) irrep triples only:
     // fetch each once (one concurrent-map visit apiece) and resolve U(3)
@@ -435,78 +548,12 @@ namespace u4
               static_cast<size_t>(etaA_BCmax)};
     }
 
-    // pass by values to normalize irreps
-    value_type get(u4::irrep u4A, u4::irrep u4B, u4::irrep u4ABC, u4::irrep u4C, 
-                   u4::irrep u4AB, int etaABmax, int etaAB_Cmax,
-                   u4::irrep u4BC, int etaBCmax, int etaA_BCmax)
-    {
-      if (etaABmax == 0 || etaAB_Cmax == 0 || etaBCmax == 0 || etaA_BCmax == 0)
-        return {};
-
-      u4A.normalize();
-      u4B.normalize();
-      u4C.normalize();
-      u4AB.normalize();
-      u4BC.normalize();
-      u4ABC.normalize();
-
-      assert(etaABmax == Eta(u4A,u4B,u4AB)); 
-      assert(etaAB_Cmax == Eta(u4AB,u4C,u4ABC));
-      assert(etaBCmax == Eta(u4B,u4C,u4BC)); 
-      assert(etaA_BCmax == Eta(u4A,u4BC,u4ABC));
-      
-      
-#ifdef U4LIB_ENABLE_U4U6_CACHE
-      std::array<utils::UInt8, 18> safe_key = {
-        u4A.n14(), u4A.n24(), u4A.n34(),
-        u4B.n14(), u4B.n24(), u4B.n34(),
-        u4ABC.n14(), u4ABC.n24(), u4ABC.n34(),
-        u4C.n14(), u4C.n24(), u4C.n34(),
-        u4AB.n14(), u4AB.n24(), u4AB.n34(),
-        u4BC.n14(), u4BC.n24(), u4BC.n34()};
-
-      uint64_t key_1 = 
-        (uint64_t(safe_key[0]) << 56) | (uint64_t(safe_key[1]) << 48) |
-        (uint64_t(safe_key[2]) << 40) | (uint64_t(safe_key[3]) << 32) |
-        (uint64_t(safe_key[4]) << 24) | (uint64_t(safe_key[5]) << 16) |
-        (uint64_t(safe_key[6]) << 8) | uint64_t(safe_key[7]);
-
-      uint64_t key_2 = 
-        (uint64_t(safe_key[8]) << 56) | (uint64_t(safe_key[9]) << 48) |
-        (uint64_t(safe_key[10]) << 40) | (uint64_t(safe_key[11]) << 32) |
-        (uint64_t(safe_key[12]) << 24) | (uint64_t(safe_key[13]) << 16) |
-        (uint64_t(safe_key[14]) << 8) | uint64_t(safe_key[15]);
-
-      uint16_t key_3 = 
-        (uint16_t(safe_key[16]) << 8) | uint16_t(safe_key[17]);
-
-      key_type key = {key_1, key_2, key_3};
-      /*
-      key_type key = {safe_key[0], safe_key[1], safe_key[2],
-                      safe_key[3], safe_key[4], safe_key[5],
-                      safe_key[6], safe_key[7], safe_key[8],
-                      safe_key[9], safe_key[10], safe_key[11],
-                      safe_key[12], safe_key[13], safe_key[14],
-                      safe_key[15], safe_key[16], safe_key[17]};
-      */
-      auto producer = [&u4A, &u4B, &u4ABC, &u4C, 
-                       &u4AB, &etaABmax, &etaAB_Cmax,
-                       &u4BC, &etaBCmax, &etaA_BCmax](key_type)
-      { 
-        return compute(u4A, u4B, u4ABC, u4C, u4AB, etaABmax, etaAB_Cmax, 
-                                             u4BC, etaBCmax, etaA_BCmax);
-      };
-        
-      auto accessor = [](const auto& element) { *p_result_ = element.second; };
-
-      cache_.visit(key, producer, accessor);
-#else
-      *p_result_ = compute(u4A, u4B, u4ABC, u4C, u4AB, etaABmax, etaAB_Cmax, 
-                                                 u4BC, etaBCmax, etaA_BCmax);
-#endif
-
-      return *p_result_;
-    }
+    // pass by values to normalize irreps (defined after U4Z6_db so m > 1
+    // reversal can fetch cached interchange matrices Phi = Z6(A=0)).
+    inline value_type get(u4::irrep u4A, u4::irrep u4B, u4::irrep u4ABC,
+                          u4::irrep u4C, u4::irrep u4AB, int etaABmax,
+                          int etaAB_Cmax, u4::irrep u4BC, int etaBCmax,
+                          int etaA_BCmax);
 
     // TO BE REMOVED IN THE FUTURE:
     value_type get(
@@ -527,59 +574,8 @@ namespace u4
       int etaABmax = Eta(u4A,u4B,u4AB), etaAB_Cmax = Eta(u4AB,u4C,u4ABC),
           etaBCmax = Eta(u4B,u4C,u4BC), etaA_BCmax = Eta(u4A,u4BC,u4ABC);
 
-      if (etaABmax == 0 || etaAB_Cmax == 0 || etaBCmax == 0 || etaA_BCmax == 0)
-        return {};
-      
-#ifdef U4LIB_ENABLE_U4U6_CACHE
-      std::array<utils::UInt8, 18> safe_key = {
-        u4A.n14(), u4A.n24(), u4A.n34(),
-        u4B.n14(), u4B.n24(), u4B.n34(),
-        u4ABC.n14(), u4ABC.n24(), u4ABC.n34(),
-        u4C.n14(), u4C.n24(), u4C.n34(),
-        u4AB.n14(), u4AB.n24(), u4AB.n34(),
-        u4BC.n14(), u4BC.n24(), u4BC.n34()};
-
-      uint64_t key_1 = 
-        (uint64_t(safe_key[0]) << 56) | (uint64_t(safe_key[1]) << 48) |
-        (uint64_t(safe_key[2]) << 40) | (uint64_t(safe_key[3]) << 32) |
-        (uint64_t(safe_key[4]) << 24) | (uint64_t(safe_key[5]) << 16) |
-        (uint64_t(safe_key[6]) << 8) | uint64_t(safe_key[7]);
-
-      uint64_t key_2 = 
-        (uint64_t(safe_key[8]) << 56) | (uint64_t(safe_key[9]) << 48) |
-        (uint64_t(safe_key[10]) << 40) | (uint64_t(safe_key[11]) << 32) |
-        (uint64_t(safe_key[12]) << 24) | (uint64_t(safe_key[13]) << 16) |
-        (uint64_t(safe_key[14]) << 8) | uint64_t(safe_key[15]);
-
-      uint16_t key_3 = 
-        (uint16_t(safe_key[16]) << 8) | uint16_t(safe_key[17]);
-
-      key_type key = {key_1, key_2, key_3};
-      /*
-      key_type key = {safe_key[0], safe_key[1], safe_key[2],
-                      safe_key[3], safe_key[4], safe_key[5],
-                      safe_key[6], safe_key[7], safe_key[8],
-                      safe_key[9], safe_key[10], safe_key[11],
-                      safe_key[12], safe_key[13], safe_key[14],
-                      safe_key[15], safe_key[16], safe_key[17]};
-      */
-      auto producer = [&u4A, &u4B, &u4ABC, &u4C, 
-                       &u4AB, &etaABmax, &etaAB_Cmax,
-                       &u4BC, &etaBCmax, &etaA_BCmax](key_type)
-      { 
-        return compute(u4A, u4B, u4ABC, u4C, u4AB, etaABmax, etaAB_Cmax, 
-                                             u4BC, etaBCmax, etaA_BCmax);
-      };
-        
-      auto accessor = [](const auto& element) { *p_result_ = element.second; };
-
-      cache_.visit(key, producer, accessor);
-#else
-      *p_result_ = compute(u4A, u4B, u4ABC, u4C, u4AB, etaABmax, etaAB_Cmax, 
-                                                 u4BC, etaBCmax, etaA_BCmax);
-#endif
-
-      return *p_result_;
+      return get(u4A, u4B, u4ABC, u4C, u4AB, etaABmax, etaAB_Cmax,
+                 u4BC, etaBCmax, etaA_BCmax);
     }
 
     friend U4U6_db& u4u6db();
@@ -614,6 +610,13 @@ namespace u4
 
     auto& wigU4U3db = u4::wigU4U3db();
     auto& u3z6db = u3::u3z6db();
+
+    {
+      U4Z6<coeffs_t> Z_zero(etaABmax, etaAB_Cmax, etaACmax, etaAC_Bmax);
+      if (detail::try_u4z6_zero(u4B, u4A, u4ABC, u4C, u4AB, etaABmax,
+                                etaAB_Cmax, u4AC, etaACmax, etaAC_Bmax, Z_zero))
+        return Z_zero;
+    }
 
     // Fetch the four U4U3 tables once (U(4) irrep-triple keys), resolve U(3)
     // blocks locally in the loop nest (see U6 above).
@@ -915,16 +918,120 @@ namespace u4
       assert(etaAB_Cmax == Eta(u4AB,u4C,u4ABC));
       assert(etaACmax == Eta(u4A,u4C,u4AC)); 
       assert(etaAC_Bmax == Eta(u4AC,u4B,u4ABC));
-      
+
+      // Single-zero analytical closed forms (all except A=0 with m > 1, which
+      // is the interchange matrix Phi(B, C; ABC) itself).
+      {
+        U4Z6<coeffs_t> Z_zero(etaABmax, etaAB_Cmax, etaACmax, etaAC_Bmax);
+        if (detail::try_u4z6_zero(u4B, u4A, u4ABC, u4C, u4AB, etaABmax,
+                                  etaAB_Cmax, u4AC, etaACmax, etaAC_Bmax,
+                                  Z_zero))
+          return std::move(Z_zero.data());
+      }
+
+      // Unify Z6 into U6 for all non-scalar A (valid for all multiplicities):
+      //   Z6(B,A,ABC,C;AB,AC) = Phi(A,B;AB) * U6(B,A,ABC,C;AB,AC) * Phi(B,AC;ABC).
+      // For m=1 on (AB, AC_B), sign-flip U6 directly (zero Z6 cache entry).
+      // For m > 1 on AB or AC_B, compute from U6 + Phi on miss and cache the
+      // transformed block so repeated cache hits avoid Phi lookups/contractions.
+      if (!detail::is_scalar(u4A))
+      {
+        if (etaABmax == 1 && etaAC_Bmax == 1)
+        {
+          auto u6_vec = u4u6db().get(u4B, u4A, u4ABC, u4C, u4AB, etaABmax,
+                                     etaAB_Cmax, u4AC, etaACmax, etaAC_Bmax);
+          const double sgn =
+              detail::phi4(u4A, u4B, u4AB) * detail::phi4(u4B, u4AC, u4ABC);
+          if (sgn < 0.0)
+          {
+            for (double& v : u6_vec) v = -v;
+          }
+          return u6_vec;
+        }
+        auto compute_from_u6 = [&]() -> value_type
+        {
+          auto u6_vec = u4u6db().get(u4B, u4A, u4ABC, u4C, u4AB, etaABmax,
+                                     etaAB_Cmax, u4AC, etaACmax, etaAC_Bmax);
+          const U4U6<std::span<const double>> u6(
+              u6_vec, static_cast<size_t>(etaABmax),
+              static_cast<size_t>(etaAB_Cmax), static_cast<size_t>(etaACmax),
+              static_cast<size_t>(etaAC_Bmax));
+          const u4::irrep z4(0, 0, 0);
+          value_type pAB_vec =
+              (etaABmax == 1)
+                  ? value_type{detail::phi4(u4A, u4B, u4AB)}
+                  : get(u4A, z4, u4AB, u4B, u4A, 1, etaABmax, u4B, 1, etaABmax);
+          value_type pBAC_vec =
+              (etaAC_Bmax == 1)
+                  ? value_type{detail::phi4(u4B, u4AC, u4ABC)}
+                  : get(u4B, z4, u4ABC, u4AC, u4B, 1, etaAC_Bmax, u4AC, 1,
+                        etaAC_Bmax);
+
+          U4Z6<coeffs_t> out(etaABmax, etaAB_Cmax, etaACmax, etaAC_Bmax);
+          for (int a = 0; a < etaABmax; ++a)
+            for (int b = 0; b < etaAB_Cmax; ++b)
+              for (int c = 0; c < etaACmax; ++c)
+                for (int d = 0; d < etaAC_Bmax; ++d)
+                {
+                  double val = 0.0;
+                  for (int ap = 0; ap < etaABmax; ++ap)
+                  {
+                    const double pa =
+                        pAB_vec[static_cast<size_t>(a) * etaABmax + ap];
+                    if (pa == 0.0) continue;
+                    for (int dp = 0; dp < etaAC_Bmax; ++dp)
+                      val += pa * u6(ap, b, c, dp) *
+                             pBAC_vec[static_cast<size_t>(dp) * etaAC_Bmax + d];
+                  }
+                  out(a, b, c, d) = (std::fabs(val) < 1e-14) ? 0.0 : val;
+                }
+          return std::move(out.data());
+        };
+
+#ifdef U4LIB_ENABLE_U4Z6_CACHE
+        std::array<utils::UInt8, 18> sk = {
+            u4B.n14(), u4B.n24(), u4B.n34(), u4A.n14(), u4A.n24(), u4A.n34(),
+            u4ABC.n14(), u4ABC.n24(), u4ABC.n34(), u4C.n14(), u4C.n24(),
+            u4C.n34(), u4AB.n14(), u4AB.n24(), u4AB.n34(), u4AC.n14(),
+            u4AC.n24(), u4AC.n34()};
+        uint64_t k1 =
+            (uint64_t(sk[0]) << 56) | (uint64_t(sk[1]) << 48) |
+            (uint64_t(sk[2]) << 40) | (uint64_t(sk[3]) << 32) |
+            (uint64_t(sk[4]) << 24) | (uint64_t(sk[5]) << 16) |
+            (uint64_t(sk[6]) << 8) | uint64_t(sk[7]);
+        uint64_t k2 =
+            (uint64_t(sk[8]) << 56) | (uint64_t(sk[9]) << 48) |
+            (uint64_t(sk[10]) << 40) | (uint64_t(sk[11]) << 32) |
+            (uint64_t(sk[12]) << 24) | (uint64_t(sk[13]) << 16) |
+            (uint64_t(sk[14]) << 8) | uint64_t(sk[15]);
+        uint16_t k3 = (uint16_t(sk[16]) << 8) | uint16_t(sk[17]);
+        key_type key = {k1, k2, k3};
+        value_type res;
+        auto producer = [&compute_from_u6](key_type)
+        { return compute_from_u6(); };
+        auto accessor = [&res](const auto& element) { res = element.second; };
+        cache_.visit(key, producer, accessor);
+        return res;
+#else
+        return compute_from_u6();
+#endif
+      }
+
+      // Remaining case: A == 0 with m > 1, the m x m interchange matrix
+      // Phi(B, C; ABC) = Z6(B, 0, ABC, C; B, C). Transpose symmetry swaps B <-> C.
+      const bool swap_bc = (detail::pack_su4(u4C) < detail::pack_su4(u4B));
+      const u4::irrep& B_c = swap_bc ? u4C : u4B;
+      const u4::irrep& C_c = swap_bc ? u4B : u4C;
+      const int m = etaAB_Cmax;
 
 #ifdef U4LIB_ENABLE_U4Z6_CACHE
       std::array<utils::UInt8, 18> safe_key = {
-        u4B.n14(), u4B.n24(), u4B.n34(),
+        B_c.n14(), B_c.n24(), B_c.n34(),
         u4A.n14(), u4A.n24(), u4A.n34(),
         u4ABC.n14(), u4ABC.n24(), u4ABC.n34(),
-        u4C.n14(), u4C.n24(), u4C.n34(),
-        u4AB.n14(), u4AB.n24(), u4AB.n34(),
-        u4AC.n14(), u4AC.n24(), u4AC.n34()};
+        C_c.n14(), C_c.n24(), C_c.n34(),
+        B_c.n14(), B_c.n24(), B_c.n34(),
+        C_c.n14(), C_c.n24(), C_c.n34()};
 
       uint64_t key_1 = 
         (uint64_t(safe_key[0]) << 56) | (uint64_t(safe_key[1]) << 48) |
@@ -942,31 +1049,24 @@ namespace u4
         (uint16_t(safe_key[16]) << 8) | uint16_t(safe_key[17]);
 
       key_type key = {key_1, key_2, key_3};
-      /*
-      key_type key = {safe_key[0], safe_key[1], safe_key[2],
-                      safe_key[3], safe_key[4], safe_key[5],
-                      safe_key[6], safe_key[7], safe_key[8],
-                      safe_key[9], safe_key[10], safe_key[11],
-                      safe_key[12], safe_key[13], safe_key[14],
-                      safe_key[15], safe_key[16], safe_key[17]};
-      */
-      auto producer = [&u4B, &u4A, &u4ABC, &u4C, 
-                       &u4AB, &etaABmax, &etaAB_Cmax,
-                       &u4AC, &etaACmax, &etaAC_Bmax](key_type)
-      { 
-        return compute(u4B, u4A, u4ABC, u4C, u4AB, etaABmax, etaAB_Cmax,
-                                             u4AC, etaACmax, etaAC_Bmax);
+      auto producer = [&B_c, &u4A, &u4ABC, &C_c, m](key_type)
+      {
+        return compute(B_c, u4A, u4ABC, C_c, B_c, 1, m, C_c, 1, m);
       };
 
-      auto accessor = [](const auto& element) { *p_result_ = element.second; };
-
+      value_type res;
+      auto accessor = [&res](const auto& element) { res = element.second; };
       cache_.visit(key, producer, accessor);
 #else
-      *p_result_ = compute(u4B, u4A, u4ABC, u4C, u4AB, etaABmax, etaAB_Cmax,
-                                                 u4AC, etaACmax, etaAC_Bmax);
+      value_type res = compute(B_c, u4A, u4ABC, C_c, B_c, 1, m, C_c, 1, m);
 #endif
-
-      return *p_result_;
+      if (!swap_bc) return res;
+      value_type tr(res.size());
+      for (int i = 0; i < m; ++i)
+        for (int j = 0; j < m; ++j)
+          tr[static_cast<size_t>(i) * m + j] =
+              res[static_cast<size_t>(j) * m + i];
+      return tr;
     }
 
     // TO BE REMOVED IN THE FUTURE:
@@ -988,59 +1088,8 @@ namespace u4
       int etaABmax = Eta(u4A,u4B,u4AB), etaAB_Cmax = Eta(u4AB,u4C,u4ABC),
           etaACmax = Eta(u4A,u4C,u4AC), etaAC_Bmax = Eta(u4AC,u4B,u4ABC);
 
-      if (etaABmax == 0 || etaAB_Cmax == 0 || etaACmax == 0 || etaAC_Bmax == 0)
-        return {};
-
-#ifdef U4LIB_ENABLE_U4Z6_CACHE
-      std::array<utils::UInt8, 18> safe_key = {
-        u4B.n14(), u4B.n24(), u4B.n34(),
-        u4A.n14(), u4A.n24(), u4A.n34(),
-        u4ABC.n14(), u4ABC.n24(), u4ABC.n34(),
-        u4C.n14(), u4C.n24(), u4C.n34(),
-        u4AB.n14(), u4AB.n24(), u4AB.n34(),
-        u4AC.n14(), u4AC.n24(), u4AC.n34()};
-
-      uint64_t key_1 = 
-        (uint64_t(safe_key[0]) << 56) | (uint64_t(safe_key[1]) << 48) |
-        (uint64_t(safe_key[2]) << 40) | (uint64_t(safe_key[3]) << 32) |
-        (uint64_t(safe_key[4]) << 24) | (uint64_t(safe_key[5]) << 16) |
-        (uint64_t(safe_key[6]) << 8) | uint64_t(safe_key[7]);
-
-      uint64_t key_2 = 
-        (uint64_t(safe_key[8]) << 56) | (uint64_t(safe_key[9]) << 48) |
-        (uint64_t(safe_key[10]) << 40) | (uint64_t(safe_key[11]) << 32) |
-        (uint64_t(safe_key[12]) << 24) | (uint64_t(safe_key[13]) << 16) |
-        (uint64_t(safe_key[14]) << 8) | uint64_t(safe_key[15]);
-
-      uint16_t key_3 = 
-        (uint16_t(safe_key[16]) << 8) | uint16_t(safe_key[17]);
-
-      key_type key = {key_1, key_2, key_3};
-      /*
-      key_type key = {safe_key[0], safe_key[1], safe_key[2],
-                      safe_key[3], safe_key[4], safe_key[5],
-                      safe_key[6], safe_key[7], safe_key[8],
-                      safe_key[9], safe_key[10], safe_key[11],
-                      safe_key[12], safe_key[13], safe_key[14],
-                      safe_key[15], safe_key[16], safe_key[17]};
-      */
-      auto producer = [&u4B, &u4A, &u4ABC, &u4C, 
-                       &u4AB, &etaABmax, &etaAB_Cmax,
-                       &u4AC, &etaACmax, &etaAC_Bmax](key_type)
-      { 
-        return compute(u4B, u4A, u4ABC, u4C, u4AB, etaABmax, etaAB_Cmax,
-                                             u4AC, etaACmax, etaAC_Bmax);
-      };
-
-      auto accessor = [](const auto& element) { *p_result_ = element.second; };
-
-      cache_.visit(key, producer, accessor);
-#else
-      *p_result_ = compute(u4B, u4A, u4ABC, u4C, u4AB, etaABmax, etaAB_Cmax,
-                                                 u4AC, etaACmax, etaAC_Bmax);
-#endif
-
-      return *p_result_;
+      return get(u4B, u4A, u4ABC, u4C, u4AB, etaABmax, etaAB_Cmax,
+                 u4AC, etaACmax, etaAC_Bmax);
     }
 
     friend U4Z6_db& u4z6db();
@@ -1055,6 +1104,203 @@ namespace u4
     static U4Z6_db u4z6db;
 
     return u4z6db;
+  }
+
+  inline U4U6_db::value_type
+  U4U6_db::get(u4::irrep u4A, u4::irrep u4B, u4::irrep u4ABC, u4::irrep u4C,
+               u4::irrep u4AB, int etaABmax, int etaAB_Cmax, u4::irrep u4BC,
+               int etaBCmax, int etaA_BCmax)
+  {
+    if (etaABmax == 0 || etaAB_Cmax == 0 || etaBCmax == 0 || etaA_BCmax == 0)
+      return {};
+
+    u4A.normalize();
+    u4B.normalize();
+    u4C.normalize();
+    u4AB.normalize();
+    u4BC.normalize();
+    u4ABC.normalize();
+
+    assert(etaABmax == Eta(u4A, u4B, u4AB));
+    assert(etaAB_Cmax == Eta(u4AB, u4C, u4ABC));
+    assert(etaBCmax == Eta(u4B, u4C, u4BC));
+    assert(etaA_BCmax == Eta(u4A, u4BC, u4ABC));
+
+    // Bypass cache for all six single-zero closed forms.
+    {
+      U4U6<coeffs_t> U_zero(etaABmax, etaAB_Cmax, etaBCmax, etaA_BCmax);
+      if (detail::try_u4u6_zero(u4A, u4B, u4ABC, u4C, u4AB, etaABmax,
+                                etaAB_Cmax, u4BC, etaBCmax, etaA_BCmax, U_zero))
+        return std::move(U_zero.data());
+    }
+
+    auto make_key = [](const u4::irrep& A, const u4::irrep& B,
+                       const u4::irrep& ABC, const u4::irrep& C,
+                       const u4::irrep& AB, const u4::irrep& BC) -> key_type
+    {
+      std::array<utils::UInt8, 18> sk = {
+          A.n14(), A.n24(), A.n34(), B.n14(), B.n24(), B.n34(),
+          ABC.n14(), ABC.n24(), ABC.n34(), C.n14(), C.n24(), C.n34(),
+          AB.n14(), AB.n24(), AB.n34(), BC.n14(), BC.n24(), BC.n34()};
+      uint64_t k1 =
+          (uint64_t(sk[0]) << 56) | (uint64_t(sk[1]) << 48) |
+          (uint64_t(sk[2]) << 40) | (uint64_t(sk[3]) << 32) |
+          (uint64_t(sk[4]) << 24) | (uint64_t(sk[5]) << 16) |
+          (uint64_t(sk[6]) << 8) | uint64_t(sk[7]);
+      uint64_t k2 =
+          (uint64_t(sk[8]) << 56) | (uint64_t(sk[9]) << 48) |
+          (uint64_t(sk[10]) << 40) | (uint64_t(sk[11]) << 32) |
+          (uint64_t(sk[12]) << 24) | (uint64_t(sk[13]) << 16) |
+          (uint64_t(sk[14]) << 8) | uint64_t(sk[15]);
+      uint16_t k3 = (uint16_t(sk[16]) << 8) | uint16_t(sk[17]);
+      return {k1, k2, k3};
+    };
+
+    const bool all_m1 = (etaABmax == 1 && etaAB_Cmax == 1 && etaBCmax == 1 &&
+                         etaA_BCmax == 1);
+
+    if (all_m1)
+    {
+      // Canonicalize under the 48-fold tetrahedral + conjugation group,
+      // maximizing dim(BC) and dim(ABC) to minimize the solver loop volume.
+      const std::array<u4::irrep, 6> orig = {u4A, u4B, u4ABC, u4C, u4AB, u4BC};
+      const auto res = u3::detail::canonicalize_u6_48(
+          orig, detail::pack_su4,
+          [](const u4::irrep& r) { return ((r.P1() + r.P2()) & 1) != 0; },
+          [](const u4::irrep& r) { return ((r.P1() + r.P3()) & 1) != 0; });
+      const auto& cn = res.canon;
+
+      value_type cached;
+#ifdef U4LIB_ENABLE_U4U6_CACHE
+      const key_type key =
+          make_key(cn[0], cn[1], cn[2], cn[3], cn[4], cn[5]);
+      auto producer = [&cn](key_type)
+      {
+        return compute(cn[0], cn[1], cn[2], cn[3], cn[4], 1, 1, cn[5], 1, 1);
+      };
+      auto accessor = [&cached](const auto& element)
+      { cached = element.second; };
+      cache_.visit(key, producer, accessor);
+#else
+      cached = compute(cn[0], cn[1], cn[2], cn[3], cn[4], 1, 1, cn[5], 1, 1);
+#endif
+      double v = res.scale * cached[0];
+      if (std::fabs(v) < 1e-14) v = 0.0;
+      return {v};
+    }
+
+    // Multiplicity > 1: exact reversal symmetry U6(A,B,ABC,C;AB,BC) <->
+    // U6(C,B,ABC,A;BC,AB) holds for ALL m. Pin the larger of (AB, BC) to BC.
+    const int dAB = u4AB.dim();
+    const int dBC = u4BC.dim();
+    const std::array<uint32_t, 4> cur_ord = {
+        detail::pack_su4(u4A), detail::pack_su4(u4C), detail::pack_su4(u4AB),
+        detail::pack_su4(u4BC)};
+    const std::array<uint32_t, 4> rev_ord = {
+        detail::pack_su4(u4C), detail::pack_su4(u4A), detail::pack_su4(u4BC),
+        detail::pack_su4(u4AB)};
+    const bool use_rev = (dAB > dBC) || (dAB == dBC && rev_ord < cur_ord);
+
+    if (!use_rev)
+    {
+      value_type res;
+#ifdef U4LIB_ENABLE_U4U6_CACHE
+      const key_type key = make_key(u4A, u4B, u4ABC, u4C, u4AB, u4BC);
+      auto producer = [&u4A, &u4B, &u4ABC, &u4C, &u4AB, &u4BC, etaABmax,
+                       etaAB_Cmax, etaBCmax, etaA_BCmax](key_type)
+      {
+        return compute(u4A, u4B, u4ABC, u4C, u4AB, etaABmax, etaAB_Cmax, u4BC,
+                       etaBCmax, etaA_BCmax);
+      };
+      auto accessor = [&res](const auto& element) { res = element.second; };
+      cache_.visit(key, producer, accessor);
+#else
+      res = compute(u4A, u4B, u4ABC, u4C, u4AB, etaABmax, etaAB_Cmax, u4BC,
+                    etaBCmax, etaA_BCmax);
+#endif
+      return res;
+    }
+
+    // Compute/fetch reversed U6(C, B, ABC, A; BC, AB) on cache miss and
+    // transform back via the four interchange matrices Phi, caching under
+    // key_orig so repeated hits do zero extra work.
+    auto compute_via_rev = [&]() -> value_type
+    {
+      value_type ur_vec;
+#ifdef U4LIB_ENABLE_U4U6_CACHE
+      const key_type key_rev = make_key(u4C, u4B, u4ABC, u4A, u4BC, u4AB);
+      auto prod_rev = [&u4A, &u4B, &u4ABC, &u4C, &u4AB, &u4BC, etaABmax,
+                       etaAB_Cmax, etaBCmax, etaA_BCmax](key_type)
+      {
+        return compute(u4C, u4B, u4ABC, u4A, u4BC, etaBCmax, etaA_BCmax, u4AB,
+                       etaABmax, etaAB_Cmax);
+      };
+      auto acc_rev = [&ur_vec](const auto& element)
+      { ur_vec = element.second; };
+      cache_.visit(key_rev, prod_rev, acc_rev);
+#else
+      ur_vec = compute(u4C, u4B, u4ABC, u4A, u4BC, etaBCmax, etaA_BCmax, u4AB,
+                       etaABmax, etaAB_Cmax);
+#endif
+
+      const U4U6<std::span<const double>> ur(
+          ur_vec, static_cast<size_t>(etaBCmax),
+          static_cast<size_t>(etaA_BCmax), static_cast<size_t>(etaABmax),
+          static_cast<size_t>(etaAB_Cmax));
+      const u4::irrep z4(0, 0, 0);
+      auto get_phi = [&z4](const u4::irrep& X, const u4::irrep& Y,
+                           const u4::irrep& Z, int m) -> value_type
+      {
+        if (m == 1) return {detail::phi4(X, Y, Z)};
+        return u4z6db().get(X, z4, Z, Y, X, 1, m, Y, 1, m);
+      };
+      const auto pAB = get_phi(u4A, u4B, u4AB, etaABmax);
+      const auto pABC1 = get_phi(u4AB, u4C, u4ABC, etaAB_Cmax);
+      const auto pBC = get_phi(u4B, u4C, u4BC, etaBCmax);
+      const auto pABC2 = get_phi(u4A, u4BC, u4ABC, etaA_BCmax);
+
+      U4U6<coeffs_t> out(etaABmax, etaAB_Cmax, etaBCmax, etaA_BCmax);
+      for (int a = 0; a < etaABmax; ++a)
+        for (int b = 0; b < etaAB_Cmax; ++b)
+          for (int c = 0; c < etaBCmax; ++c)
+            for (int d = 0; d < etaA_BCmax; ++d)
+            {
+              double val = 0.0;
+              for (int ap = 0; ap < etaABmax; ++ap)
+              {
+                const double fa = pAB[static_cast<size_t>(a) * etaABmax + ap];
+                if (fa == 0.0) continue;
+                for (int bp = 0; bp < etaAB_Cmax; ++bp)
+                {
+                  const double fab =
+                      fa * pABC1[static_cast<size_t>(b) * etaAB_Cmax + bp];
+                  if (fab == 0.0) continue;
+                  for (int cp = 0; cp < etaBCmax; ++cp)
+                  {
+                    const double fabc =
+                        fab * pBC[static_cast<size_t>(c) * etaBCmax + cp];
+                    if (fabc == 0.0) continue;
+                    for (int dp = 0; dp < etaA_BCmax; ++dp)
+                      val += fabc * ur(cp, dp, ap, bp) *
+                             pABC2[static_cast<size_t>(d) * etaA_BCmax + dp];
+                  }
+                }
+              }
+              out(a, b, c, d) = (std::fabs(val) < 1e-14) ? 0.0 : val;
+            }
+      return std::move(out.data());
+    };
+
+#ifdef U4LIB_ENABLE_U4U6_CACHE
+    const key_type key_orig = make_key(u4A, u4B, u4ABC, u4C, u4AB, u4BC);
+    value_type res;
+    auto prod_orig = [&compute_via_rev](key_type) { return compute_via_rev(); };
+    auto acc_orig = [&res](const auto& element) { res = element.second; };
+    cache_.visit(key_orig, prod_orig, acc_orig);
+    return res;
+#else
+    return compute_via_rev();
+#endif
   }
 
 } // namespace u4
