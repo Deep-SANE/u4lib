@@ -286,5 +286,55 @@ namespace test
     multiplicity_u9(suite, ref, {1, 0, 1}, 0);
     multiplicity_u9_general(suite, ref, {1, 1, 1}, {1, 1, 1}, {1, 0, 0},
                             {0, 0, 1}, {0, 0, 0}, 4);
+    suite.run("U9 single-zero, two-zero and transpose identities (all m)",
+              [&]
+              {
+                u4::irrep z(0, 0, 0), a(1, 0, 1), b(1, 0, 0), c(0, 1, 0),
+                    d(0, 0, 1);
+                // Two-zero A=D=0 interchange with multiplicity m=2: (1,0,1)x(1,0,1)->(1,0,1)
+                {
+                  const auto v = u4::u4u9db().get_U4U9(
+                      z, a, a, z, a, a, a, a, a, 1, 1, 2, 1, 1, 2);
+                  const auto phi = u4::u4z6db().get_U4Z6(
+                      a, z, a, a, a, 1, 2, a, 1, 2);
+                  for (int i = 0; i < 2; ++i)
+                    for (int j = 0; j < 2; ++j)
+                      near(v(0, 0, i, 0, 0, j), phi(0, i, 0, j),
+                           "U4 U9 A=D=0 m=2 interchange");
+                }
+                auto check_tr = [](const u4::irrep& A, const u4::irrep& B,
+                                   const u4::irrep& C, const u4::irrep& D,
+                                   const u4::irrep& AB, const u4::irrep& CD,
+                                   const u4::irrep& AC, const u4::irrep& BD,
+                                   const u4::irrep& ABCD)
+                {
+                  int eAB = u4::Eta(A, B, AB), eCD = u4::Eta(C, D, CD),
+                      eABCD = u4::Eta(AB, CD, ABCD), eAC = u4::Eta(A, C, AC),
+                      eBD = u4::Eta(B, D, BD), eACBD = u4::Eta(AC, BD, ABCD);
+                  if (!eAB || !eCD || !eABCD || !eAC || !eBD || !eACBD) return;
+                  const auto u1_s = u4::u4u9db().get_U4U9(
+                      A, B, C, D, AB, CD, AC, BD, ABCD,
+                      eAC, eBD, eABCD, eAB, eCD, eACBD);
+                  std::vector<double> v1(u1_s.data().begin(), u1_s.data().end());
+                  const u4::U4U9<std::vector<double>> u1(
+                      std::move(v1), eAC, eBD, eABCD, eAB, eCD, eACBD);
+                  const auto u2 = u4::u4u9db().get_U4U9(
+                      A, C, B, D, AC, BD, AB, CD, ABCD,
+                      eAB, eCD, eACBD, eAC, eBD, eABCD);
+                  for (int id = 0; id < eAC; ++id)
+                    for (int ie = 0; ie < eBD; ++ie)
+                      for (int ic = 0; ic < eABCD; ++ic)
+                        for (int ia = 0; ia < eAB; ++ia)
+                          for (int ib = 0; ib < eCD; ++ib)
+                            for (int iff = 0; iff < eACBD; ++iff)
+                              near(u1(id, ie, ic, ia, ib, iff),
+                                   u2(ia, ib, iff, id, ie, ic),
+                                   "U4 U9 transpose identity");
+                };
+                check_tr(z, a, a, c, a, a, a, a, a);
+                check_tr(a, a, b, d, z, c, b, d, c);
+                check_tr(b, d, a, a, c, z, b, d, c);
+                check_tr(a, c, a, c, a, a, a, a, a);
+              });
   }
 } // namespace test
