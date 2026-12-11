@@ -63,6 +63,75 @@ namespace u4
       B.conservativeResize(rows, B.cols());
       B.bottomRows(rows - old_rows).setZero();
     }
+
+    using RowMatXd =
+        Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    using RowMatMap = Eigen::Map<RowMatXd>;
+    using ConstRowMatMap = Eigen::Map<const RowMatXd>;
+
+    // Contract the two inner C-dependent modes (rBC and rAB_C) of a U(3) 6-irrep
+    // block U3_6(rAB, rAB_C, rBC, n_rows) into m_ab(rAB, eAB_C, eBC, n_rows).
+    // Works identically for u4::U6 (with accBC, eBC) and u4::Z6 (with accAC, eAC).
+    inline void u4_tucker_accum_c(
+        const double* u3_6,
+        const WigU4U3_coeffs::BlockView& accAB_C,
+        const WigU4U3_coeffs::BlockView& accPair,
+        size_t rAB, size_t n_rows,
+        std::vector<double>& p1_buf,
+        std::vector<double>& m_ab_buf)
+    {
+      const size_t rAB_C = static_cast<size_t>(accAB_C.rows());
+      const size_t eAB_C = static_cast<size_t>(accAB_C.cols());
+      const size_t rPair = static_cast<size_t>(accPair.rows());
+      const size_t ePair = static_cast<size_t>(accPair.cols());
+      const size_t ePair_nr = ePair * n_rows;
+
+      // Mode 1: contract rPair -> P1(rAB, rAB_C, ePair, n_rows)
+      p1_buf.resize(rAB * rAB_C * ePair_nr);
+      const size_t rPair_nr = rPair * n_rows;
+      for (size_t ir = 0; ir < rAB * rAB_C; ++ir)
+      {
+        RowMatMap(p1_buf.data() + ir * ePair_nr, ePair, n_rows).noalias() =
+            accPair.transpose() *
+            ConstRowMatMap(u3_6 + ir * rPair_nr, rPair, n_rows);
+      }
+
+      // Mode 2: contract rAB_C -> m_ab(rAB, eAB_C, ePair, n_rows) += ...
+      const size_t dst_stride = eAB_C * ePair_nr;
+      const size_t src_stride = rAB_C * ePair_nr;
+      for (size_t iAB = 0; iAB < rAB; ++iAB)
+      {
+        RowMatMap(m_ab_buf.data() + iAB * dst_stride, eAB_C, ePair_nr)
+            .noalias() +=
+            accAB_C.transpose() *
+            ConstRowMatMap(p1_buf.data() + iAB * src_stride, rAB_C, ePair_nr);
+      }
+    }
+
+    // Mode 3: contract rAB outside the C loop into B.middleRows(r0, n_rows).
+    // T3 is row-major (n_cols x n_rows), which has the exact same memory layout
+    // as column-major (n_rows x n_cols) for direct addition into Eigen::MatrixXd B.
+    inline void u4_tucker_finish_ab(
+        const WigU4U3_coeffs::BlockView& accAB,
+        const std::vector<double>& m_ab_buf,
+        size_t eAB_C, size_t ePair, size_t n_rows,
+        std::vector<double>& t3_buf,
+        Eigen::MatrixXd& B, int r0)
+    {
+      const size_t rAB = static_cast<size_t>(accAB.rows());
+      const size_t eAB = static_cast<size_t>(accAB.cols());
+      const size_t inner = eAB_C * ePair * n_rows;
+      const size_t n_cols = eAB * eAB_C * ePair;
+
+      t3_buf.resize(n_cols * n_rows);
+      RowMatMap(t3_buf.data(), eAB, inner).noalias() =
+          accAB.transpose() * ConstRowMatMap(m_ab_buf.data(), rAB, inner);
+
+      B.middleRows(r0, static_cast<Eigen::Index>(n_rows)).noalias() +=
+          Eigen::Map<const Eigen::MatrixXd>(
+              t3_buf.data(), static_cast<Eigen::Index>(n_rows),
+              static_cast<Eigen::Index>(n_cols));
+    }
   } // namespace detail
 
   // input by users: u4a, u4b, u4abc, u4c, u4ab, u4bc, all normalized
@@ -97,6 +166,8 @@ namespace u4
     Eigen::MatrixXd B(etaA_BCmax, etaABmax * etaAB_Cmax * etaBCmax);
     B.setZero();
 
+    std::vector<double> p1_buf, m_ab_buf, t3_buf;
+
     int r = 0;
     for (int n13A = u4A.n14(); n13A >= u4A.n24(); n13A--)
     {
@@ -112,126 +183,116 @@ namespace u4
                         u4ABC.n34() - u4ABC.n44()));
           if (accA_BC.size() == 0) continue;
           
-          // std::cout << "accA_BC = " << accA_BC << std::endl;
           u3::irrep u3a(n13A - n33A, n23A - n33A, 0),
             u3bc(u4BC.n14() - u4BC.n34(), u4BC.n24() - u4BC.n34(), 0),
             u3abc(u4ABC.n14() - u4ABC.n34(), u4ABC.n24() - u4ABC.n34(), 0);
-          // u3a.normalize();
-          // u3bc.normalize();
-          // u3abc.normalize();
 
-#ifndef U3LIB_ENABLE_U3U6_CACHE
-          u3::gelfands gArr3a = u3::gelfandBasis(u3a),
-                       gArr3bc = u3::gelfandBasis(u3bc),
-                       gArr3abc = u3::gelfandBasis(u3abc);
-#endif
+          // Process all n_rows = accA_BC.rows() rows together in a single pass
+          // over (B, AB, C) instead of repeating find_block and U3U6 lookups
+          // once per rA_BC.
+          const int r0 = r;
+          const int n_rows = static_cast<int>(accA_BC.rows());
+          detail::reserve_row(A, B, r0 + n_rows - 1);
+          A.middleRows(r0, n_rows) = accA_BC;
+          r += n_rows;
 
-          for (int rA_BC = 0; rA_BC < accA_BC.rows(); rA_BC++)
+          for (int n13B = u4B.n14(); n13B >= u4B.n24(); n13B--)
           {
-            detail::reserve_row(A, B, r);
-            A.row(r) = accA_BC.row(rA_BC);
-
-            for (int n13B = u4B.n14(); n13B >= u4B.n24(); n13B--)
+            for (int n23B = u4B.n24(); n23B >= u4B.n34(); n23B--)
             {
-              for (int n23B = u4B.n24(); n23B >= u4B.n34(); n23B--)
+              for (int n33B = u4B.n34(); n33B >= u4B.n44(); n33B--)
               {
-                for (int n33B = u4B.n34(); n33B >= u4B.n44(); n33B--)
+                for (int n13AB = u4AB.n14(); n13AB >= u4AB.n24(); n13AB--)
                 {
-                  for (int n13AB = u4AB.n14(); n13AB >= u4AB.n24(); n13AB--)
+                  for (int n23AB = u4AB.n24(); n23AB >= u4AB.n34(); n23AB--)
                   {
-                    for (int n23AB = u4AB.n24(); n23AB >= u4AB.n34(); n23AB--)
+                    for (int n33AB = u4AB.n34(); n33AB >= u4AB.n44(); n33AB--)
                     {
-                      for (int n33AB = u4AB.n34(); n33AB >= u4AB.n44(); n33AB--)
+                      auto accAB = cAB->find_block(
+                        u3::irrep(n13A - u4A.n44(), n23A - u4A.n44(),
+                                  n33A - u4A.n44()),
+                        u3::irrep(n13B - u4B.n44(), n23B - u4B.n44(),
+                                  n33B - u4B.n44()),
+                        u3::irrep(n13AB - u4AB.n44(), n23AB - u4AB.n44(),
+                                  n33AB - u4AB.n44()));
+                      if (accAB.size() == 0) continue;
+                        
+                      u3::irrep u3b(n13B - n33B, n23B - n33B, 0),
+                            u3ab(n13AB - n33AB, n23AB - n33AB, 0);
+
+                      const size_t rAB = static_cast<size_t>(accAB.rows());
+                      bool any_c = false;
+
+                      for (int n13C = u4C.n14(); n13C >= u4C.n24(); n13C--)
                       {
-                        auto accAB = cAB->find_block(
-                          u3::irrep(n13A - u4A.n44(), n23A - u4A.n44(),
-                                    n33A - u4A.n44()),
-                          u3::irrep(n13B - u4B.n44(), n23B - u4B.n44(),
-                                    n33B - u4B.n44()),
-                          u3::irrep(n13AB - u4AB.n44(), n23AB - u4AB.n44(),
-                                    n33AB - u4AB.n44()));
-                        if (accAB.size() == 0) continue;
-                          
-                        // std::cout << "accAB = " << accAB << std::endl;
-                        u3::irrep u3b(n13B - n33B, n23B - n33B, 0),
-                              u3ab(n13AB - n33AB, n23AB - n33AB, 0);
-                        // u3b.normalize();
-                        // u3ab.normalize();
-
-#ifndef U3LIB_ENABLE_U3U6_CACHE
-                        u3::gelfands gArr3b = u3::gelfandBasis(u3b),
-                                     gArr3ab = u3::gelfandBasis(u3ab);
-#endif
-
-                        for (int n13C = u4C.n14(); n13C >= u4C.n24(); n13C--)
+                        for (int n23C = u4C.n24(); n23C >= u4C.n34(); n23C--)
                         {
-                          for (int n23C = u4C.n24(); n23C >= u4C.n34(); n23C--)
+                          for (int n33C = u4C.n34(); n33C >= u4C.n44(); n33C--)
                           {
-                            for (int n33C = u4C.n34(); n33C >= u4C.n44(); n33C--)
-                            {
-                              auto accAB_C = cAB_C->find_block(
-                                u3::irrep(n13AB - u4AB.n44(),
-                                          n23AB - u4AB.n44(),
-                                          n33AB - u4AB.n44()),
-                                u3::irrep(n13C - u4C.n44(), n23C - u4C.n44(),
-                                          n33C - u4C.n44()),
-                                u3::irrep(u4ABC.n14() - u4ABC.n44(),
-                                          u4ABC.n24() - u4ABC.n44(),
-                                          u4ABC.n34() - u4ABC.n44()));
-                              if (accAB_C.size() == 0) continue;
+                            auto accAB_C = cAB_C->find_block(
+                              u3::irrep(n13AB - u4AB.n44(),
+                                        n23AB - u4AB.n44(),
+                                        n33AB - u4AB.n44()),
+                              u3::irrep(n13C - u4C.n44(), n23C - u4C.n44(),
+                                        n33C - u4C.n44()),
+                              u3::irrep(u4ABC.n14() - u4ABC.n44(),
+                                        u4ABC.n24() - u4ABC.n44(),
+                                        u4ABC.n34() - u4ABC.n44()));
+                            if (accAB_C.size() == 0) continue;
 
-                              auto accBC = cBC->find_block(
-                                u3::irrep(n13B - u4B.n44(), n23B - u4B.n44(),
-                                          n33B - u4B.n44()),
-                                u3::irrep(n13C - u4C.n44(), n23C - u4C.n44(),
-                                          n33C - u4C.n44()),
-                                u3::irrep(u4BC.n14() - u4BC.n44(),
-                                          u4BC.n24() - u4BC.n44(),
-                                          u4BC.n34() - u4BC.n44()));
-                              if (accBC.size() == 0) continue;
-                                  
-                              u3::irrep u3c(n13C - n33C, n23C - n33C, 0);
-                              // u3c.normalize();
-                              
+                            auto accBC = cBC->find_block(
+                              u3::irrep(n13B - u4B.n44(), n23B - u4B.n44(),
+                                        n33B - u4B.n44()),
+                              u3::irrep(n13C - u4C.n44(), n23C - u4C.n44(),
+                                        n33C - u4C.n44()),
+                              u3::irrep(u4BC.n14() - u4BC.n44(),
+                                        u4BC.n24() - u4BC.n44(),
+                                        u4BC.n34() - u4BC.n44()));
+                            if (accBC.size() == 0) continue;
+                                
+                            u3::irrep u3c(n13C - n33C, n23C - n33C, 0);
+                            
 #ifdef U3LIB_ENABLE_U3U6_CACHE
-                              const auto U6_coeffs = u3u6db.get_U3U6(
-                                u3a, u3b, u3abc, u3c, 
-                                u3ab, accAB.rows(), accAB_C.rows(), 
-                                u3bc, accBC.rows(), accA_BC.rows());
+                            const auto U6_coeffs = u3u6db.get_U3U6(
+                              u3a, u3b, u3abc, u3c, 
+                              u3ab, accAB.rows(), accAB_C.rows(), 
+                              u3bc, accBC.rows(), accA_BC.rows());
 #else
-                              u3::gelfands gArr3c = u3::gelfandBasis(u3c);
-
-                              const auto U6_coeffs = u3::U6(
-                                u3a, gArr3a, u3b, gArr3b, u3abc,
-                                gArr3abc, u3c, gArr3c, u3ab, gArr3ab,
-                                accAB.rows(), accAB_C.rows(), u3bc,
-                                gArr3bc, accBC.rows(), accA_BC.rows());
+                            static const u3::gelfands empty_g3;
+                            const auto U6_coeffs = u3::U6(
+                              u3a, empty_g3, u3b, empty_g3, u3abc,
+                              empty_g3, u3c, empty_g3, u3ab, empty_g3,
+                              accAB.rows(), accAB_C.rows(), u3bc,
+                              empty_g3, accBC.rows(), accA_BC.rows());
 #endif
-                              for (int eAB = 0; eAB < etaABmax; eAB++)
-                                for (int eAB_C = 0; eAB_C < etaAB_Cmax; eAB_C++)
-                                  for (int eBC = 0; eBC < etaBCmax; eBC++)
-                                    for (int rAB = 0; rAB < accAB.rows(); rAB++)
-                                      for (int rAB_C = 0; rAB_C < accAB_C.rows(); rAB_C++)
-                                        for (int rBC = 0; rBC < accBC.rows(); rBC++)
-                                          B(r, (eAB * etaAB_Cmax + eAB_C) * etaBCmax + eBC) 
-                                          += accAB(rAB, eAB) *
-                                             accAB_C(rAB_C, eAB_C) *
-                                             accBC(rBC, eBC) * 
-                                             U6_coeffs[((rAB * accAB_C.rows() +
-                                                         rAB_C) * accBC.rows() +
-                                                         rBC) * accA_BC.rows() +
-                                                         rA_BC];
+                            if (!any_c)
+                            {
+                              m_ab_buf.assign(
+                                  rAB * static_cast<size_t>(etaAB_Cmax) *
+                                      static_cast<size_t>(etaBCmax) *
+                                      static_cast<size_t>(n_rows),
+                                  0.0);
+                              any_c = true;
                             }
+                            detail::u4_tucker_accum_c(
+                                U6_coeffs.data().data(), accAB_C, accBC, rAB,
+                                static_cast<size_t>(n_rows), p1_buf, m_ab_buf);
                           }
                         }
+                      }
+
+                      if (any_c)
+                      {
+                        detail::u4_tucker_finish_ab(
+                            accAB, m_ab_buf, static_cast<size_t>(etaAB_Cmax),
+                            static_cast<size_t>(etaBCmax),
+                            static_cast<size_t>(n_rows), t3_buf, B, r0);
                       }
                     }
                   }
                 }
               }
             }
-
-            r++;
           }
         }
       }
@@ -349,16 +410,11 @@ namespace u4
       const u4::irrep& u4AB, int etaABmax, int etaAB_Cmax,
       const u4::irrep& u4BC, int etaBCmax, int etaA_BCmax)
     {
-      std::vector<u4::gelfand> gArrA = u4::gelfandBasis(u4A),
-                               gArrB = u4::gelfandBasis(u4B),
-                               gArrC = u4::gelfandBasis(u4C),
-                               gArrAB = u4::gelfandBasis(u4AB),
-                               gArrBC = u4::gelfandBasis(u4BC),
-                               gArrABC = u4::gelfandBasis(u4ABC);
-
-      return U6(u4A,gArrA,u4B,gArrB,u4ABC,gArrABC,u4C,gArrC,
-                u4AB,gArrAB,etaABmax,etaAB_Cmax,
-                u4BC,gArrBC,etaBCmax,etaA_BCmax).data();
+      // U6 fetches WigU4U3 tables directly and never reads the Gelfand bases.
+      static const std::vector<u4::gelfand> empty_g;
+      return U6(u4A, empty_g, u4B, empty_g, u4ABC, empty_g, u4C, empty_g,
+                u4AB, empty_g, etaABmax, etaAB_Cmax,
+                u4BC, empty_g, etaBCmax, etaA_BCmax).data();
     }
 
   public:
@@ -571,6 +627,8 @@ namespace u4
     Eigen::MatrixXd B(etaAC_Bmax, etaABmax * etaAB_Cmax * etaACmax);
     B.setZero();
 
+    std::vector<double> p1_buf, m_ab_buf, t3_buf;
+
     int r = 0;
     for (int n13B = u4B.n14(); n13B >= u4B.n24(); n13B--)
     {
@@ -587,127 +645,116 @@ namespace u4
                         u4ABC.n34() - u4ABC.n44()));
           if (accAC_B.size() == 0) continue;
           
-          // std::cout << "accAC_B = " << accAC_B << std::endl;
           u3::irrep u3b(n13B - n33B, n23B - n33B, 0),
             u3ac(u4AC.n14() - u4AC.n34(), u4AC.n24() - u4AC.n34(), 0),
             u3abc(u4ABC.n14() - u4ABC.n34(), u4ABC.n24() - u4ABC.n34(), 0);
-          // u3b.normalize();
-          // u3ac.normalize();
-          // u3abc.normalize();
 
-#ifndef U3LIB_ENABLE_U3Z6_CACHE
-          u3::gelfands gArr3b = u3::gelfandBasis(u3b),
-                       gArr3ac = u3::gelfandBasis(u3ac),
-                       gArr3abc = u3::gelfandBasis(u3abc);
-#endif
+          // Process all n_rows = accAC_B.rows() rows together in a single pass
+          // over (A, AB, C) instead of repeating find_block and U3Z6 lookups
+          // once per rAC_B.
+          const int r0 = r;
+          const int n_rows = static_cast<int>(accAC_B.rows());
+          detail::reserve_row(A, B, r0 + n_rows - 1);
+          A.middleRows(r0, n_rows) = accAC_B;
+          r += n_rows;
 
-          for (int rAC_B = 0; rAC_B < accAC_B.rows(); rAC_B++)
+          for (int n13A = u4A.n14(); n13A >= u4A.n24(); n13A--)
           {
-            detail::reserve_row(A, B, r);
-            A.row(r) = accAC_B.row(rAC_B);
-
-            for (int n13A = u4A.n14(); n13A >= u4A.n24(); n13A--)
+            for (int n23A = u4A.n24(); n23A >= u4A.n34(); n23A--)
             {
-              for (int n23A = u4A.n24(); n23A >= u4A.n34(); n23A--)
+              for (int n33A = u4A.n34(); n33A >= u4A.n44(); n33A--)
               {
-                for (int n33A = u4A.n34(); n33A >= u4A.n44(); n33A--)
+                for (int n13AB = u4AB.n14(); n13AB >= u4AB.n24(); n13AB--)
                 {
-                  for (int n13AB = u4AB.n14(); n13AB >= u4AB.n24(); n13AB--)
+                  for (int n23AB = u4AB.n24(); n23AB >= u4AB.n34(); n23AB--)
                   {
-                    for (int n23AB = u4AB.n24(); n23AB >= u4AB.n34(); n23AB--)
+                    for (int n33AB = u4AB.n34(); n33AB >= u4AB.n44(); n33AB--)
                     {
-                      for (int n33AB = u4AB.n34(); n33AB >= u4AB.n44(); n33AB--)
+                      auto accAB = cAB->find_block(
+                        u3::irrep(n13A - u4A.n44(), n23A - u4A.n44(),
+                                  n33A - u4A.n44()),
+                        u3::irrep(n13B - u4B.n44(), n23B - u4B.n44(),
+                                  n33B - u4B.n44()),
+                        u3::irrep(n13AB - u4AB.n44(), n23AB - u4AB.n44(),
+                                  n33AB - u4AB.n44()));
+                      if (accAB.size() == 0) continue;
+                        
+                      u3::irrep u3a(n13A - n33A, n23A - n33A, 0),
+                          u3ab(n13AB - n33AB, n23AB - n33AB, 0);
+
+                      const size_t rAB = static_cast<size_t>(accAB.rows());
+                      bool any_c = false;
+
+                      for (int n13C = u4C.n14(); n13C >= u4C.n24(); n13C--)
                       {
-                        auto accAB = cAB->find_block(
-                          u3::irrep(n13A - u4A.n44(), n23A - u4A.n44(),
-                                    n33A - u4A.n44()),
-                          u3::irrep(n13B - u4B.n44(), n23B - u4B.n44(),
-                                    n33B - u4B.n44()),
-                          u3::irrep(n13AB - u4AB.n44(), n23AB - u4AB.n44(),
-                                    n33AB - u4AB.n44()));
-                        if (accAB.size() == 0) continue;
-                          
-                        // std::cout << "accAB = " << accAB << std::endl;
-                        u3::irrep u3a(n13A - n33A, n23A - n33A, 0),
-                            u3ab(n13AB - n33AB, n23AB - n33AB, 0);
-                        // u3a.normalize();
-                        // u3ab.normalize();
-
-#ifndef U3LIB_ENABLE_U3Z6_CACHE
-                        u3::gelfands gArr3a = u3::gelfandBasis(u3a),
-                                     gArr3ab = u3::gelfandBasis(u3ab);
-#endif
-
-                        for (int n13C = u4C.n14(); n13C >= u4C.n24(); n13C--)
+                        for (int n23C = u4C.n24(); n23C >= u4C.n34(); n23C--)
                         {
-                          for (int n23C = u4C.n24(); n23C >= u4C.n34(); n23C--)
+                          for (int n33C = u4C.n34(); n33C >= u4C.n44(); n33C--)
                           {
-                            for (int n33C = u4C.n34(); n33C >= u4C.n44(); n33C--)
-                            {
-                              auto accAB_C = cAB_C->find_block(
-                                u3::irrep(n13AB - u4AB.n44(),
-                                          n23AB - u4AB.n44(),
-                                          n33AB - u4AB.n44()),
-                                u3::irrep(n13C - u4C.n44(), n23C - u4C.n44(),
-                                          n33C - u4C.n44()),
-                                u3::irrep(u4ABC.n14() - u4ABC.n44(),
-                                          u4ABC.n24() - u4ABC.n44(),
-                                          u4ABC.n34() - u4ABC.n44()));
-                              if (accAB_C.size() == 0) continue;
+                            auto accAB_C = cAB_C->find_block(
+                              u3::irrep(n13AB - u4AB.n44(),
+                                        n23AB - u4AB.n44(),
+                                        n33AB - u4AB.n44()),
+                              u3::irrep(n13C - u4C.n44(), n23C - u4C.n44(),
+                                        n33C - u4C.n44()),
+                              u3::irrep(u4ABC.n14() - u4ABC.n44(),
+                                        u4ABC.n24() - u4ABC.n44(),
+                                        u4ABC.n34() - u4ABC.n44()));
+                            if (accAB_C.size() == 0) continue;
 
-                              auto accAC = cAC->find_block(
-                                u3::irrep(n13A - u4A.n44(), n23A - u4A.n44(),
-                                          n33A - u4A.n44()),
-                                u3::irrep(n13C - u4C.n44(), n23C - u4C.n44(),
-                                          n33C - u4C.n44()),
-                                u3::irrep(u4AC.n14() - u4AC.n44(),
-                                          u4AC.n24() - u4AC.n44(),
-                                          u4AC.n34() - u4AC.n44()));
-                              if (accAC.size() == 0) continue;
-                                  
-                              u3::irrep u3c(n13C - n33C, n23C - n33C, 0);
-                              // u3c.normalize();
+                            auto accAC = cAC->find_block(
+                              u3::irrep(n13A - u4A.n44(), n23A - u4A.n44(),
+                                        n33A - u4A.n44()),
+                              u3::irrep(n13C - u4C.n44(), n23C - u4C.n44(),
+                                        n33C - u4C.n44()),
+                              u3::irrep(u4AC.n14() - u4AC.n44(),
+                                        u4AC.n24() - u4AC.n44(),
+                                        u4AC.n34() - u4AC.n44()));
+                            if (accAC.size() == 0) continue;
+                                
+                            u3::irrep u3c(n13C - n33C, n23C - n33C, 0);
 #ifdef U3LIB_ENABLE_U3Z6_CACHE
-                              const auto Z6_coeffs = u3z6db.get_U3Z6(
-                                u3b, u3a, u3abc, u3c, 
-                                u3ab, accAB.rows(), accAB_C.rows(), 
-                                u3ac, accAC.rows(), accAC_B.rows());
+                            const auto Z6_coeffs = u3z6db.get_U3Z6(
+                              u3b, u3a, u3abc, u3c, 
+                              u3ab, accAB.rows(), accAB_C.rows(), 
+                              u3ac, accAC.rows(), accAC_B.rows());
 #else
-                              u3::gelfands gArr3c = u3::gelfandBasis(u3c);
-
-                              const auto Z6_coeffs = u3::Z6(
-                                u3b, gArr3b, u3a, gArr3a, u3abc,
-                                gArr3abc, u3c, gArr3c, u3ab, gArr3ab,
-                                accAB.rows(), accAB_C.rows(), u3ac,
-                                gArr3ac, accAC.rows(), accAC_B.rows());
+                            static const u3::gelfands empty_g3;
+                            const auto Z6_coeffs = u3::Z6(
+                              u3b, empty_g3, u3a, empty_g3, u3abc,
+                              empty_g3, u3c, empty_g3, u3ab, empty_g3,
+                              accAB.rows(), accAB_C.rows(), u3ac,
+                              empty_g3, accAC.rows(), accAC_B.rows());
 #endif
-
-                              for (int eAB = 0; eAB < etaABmax; eAB++)
-                                for (int eAB_C = 0; eAB_C < etaAB_Cmax; eAB_C++)
-                                  for (int eAC = 0; eAC < etaACmax; eAC++)
-                                    for (int rAB = 0; rAB < accAB.rows(); rAB++)
-                                      for (int rAB_C = 0; rAB_C < accAB_C.rows(); rAB_C++)
-                                        for (int rAC = 0; rAC < accAC.rows(); rAC++)
-                                          B(r, (eAB * etaAB_Cmax + eAB_C) * etaACmax + eAC)
-                                          += accAB(rAB, eAB) *
-                                             accAB_C(rAB_C, eAB_C) *
-                                             accAC(rAC, eAC) *
-                                             Z6_coeffs [((rAB * accAB_C.rows() +
-                                                          rAB_C) * accAC.rows() +
-                                                          rAC) * accAC_B.rows() +
-                                                          rAC_B];                            
+                            if (!any_c)
+                            {
+                              m_ab_buf.assign(
+                                  rAB * static_cast<size_t>(etaAB_Cmax) *
+                                      static_cast<size_t>(etaACmax) *
+                                      static_cast<size_t>(n_rows),
+                                  0.0);
+                              any_c = true;
                             }
+                            detail::u4_tucker_accum_c(
+                                Z6_coeffs.data().data(), accAB_C, accAC, rAB,
+                                static_cast<size_t>(n_rows), p1_buf, m_ab_buf);
                           }
                         }
+                      }
+
+                      if (any_c)
+                      {
+                        detail::u4_tucker_finish_ab(
+                            accAB, m_ab_buf, static_cast<size_t>(etaAB_Cmax),
+                            static_cast<size_t>(etaACmax),
+                            static_cast<size_t>(n_rows), t3_buf, B, r0);
                       }
                     }
                   }
                 }
               }
             }
-
-            r++;
-          }    
+          }
         }
       }
     }
@@ -824,16 +871,11 @@ namespace u4
       const u4::irrep& u4AB, int etaABmax, int etaAB_Cmax,
       const u4::irrep& u4AC, int etaACmax, int etaAC_Bmax)
     {
-      std::vector<u4::gelfand> gArrA = u4::gelfandBasis(u4A),
-                               gArrB = u4::gelfandBasis(u4B),
-                               gArrC = u4::gelfandBasis(u4C),
-                               gArrAB = u4::gelfandBasis(u4AB),
-                               gArrAC = u4::gelfandBasis(u4AC),
-                               gArrABC = u4::gelfandBasis(u4ABC);
-
-      return Z6(u4B,gArrB,u4A,gArrA,u4ABC,gArrABC,u4C,gArrC,
-                u4AB,gArrAB,etaABmax,etaAB_Cmax,
-                u4AC,gArrAC,etaACmax,etaAC_Bmax).data();
+      // Z6 fetches WigU4U3 tables directly and never reads the Gelfand bases.
+      static const std::vector<u4::gelfand> empty_g;
+      return Z6(u4B, empty_g, u4A, empty_g, u4ABC, empty_g, u4C, empty_g,
+                u4AB, empty_g, etaABmax, etaAB_Cmax,
+                u4AC, empty_g, etaACmax, etaAC_Bmax).data();
     }
 
   public:

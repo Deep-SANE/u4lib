@@ -24,6 +24,198 @@
 
 namespace u4
 {
+  namespace detail
+  {
+    // Reusable scratch buffers for contract_u4su2su2_tucker (zero per-call heap
+    // allocations across the triple loop in WigU4SU2SU2 and across calls to
+    // WigU4SU2SU2_db::compute).
+    struct U4SU2SU2TuckerWorkspace
+    {
+      using RowMatXd =
+          Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+      RowMatXd transA_rm, transB_rm, transC_rm;
+      std::vector<size_t> bucket_offsets;
+      std::vector<size_t> bucket_cursor;
+      std::vector<size_t> bucket_indices;
+      std::vector<double> ta_act, mb_act, tb_act, mc_act;
+      Eigen::RowVectorXd y_row;
+    };
+
+    // 3-mode Tucker GEMM contraction for U(4) -> SU(2)xSU(2) Wigner coeffs:
+    //   coeffs(z1, z2, z3, e) =
+    //     sum_{iA,iB,iC} T_A(iA,z1) * T_B(iB,z2) * T_C(iC,z3)
+    //                    * cgc(jj1,jj2,jj3,mm1,mm2,mm3)
+    //                    * sum_r accU4(r,e) * accU3(r)
+    //
+    // Buckets canoC in a flat CSR array by mm3 = MLambdax2 for O(1) weight
+    // selection and contracts mode by mode (iC -> z3, iB -> z2 via GEMM,
+    // iA -> z1 via GEMM directly into coeffs).
+    inline void contract_u4su2su2_tucker(
+        int etamax,
+        const std::vector<u4::gelfand>& gArrA, const std::vector<int>& canoA,
+        const Eigen::MatrixXd& transA,
+        const std::vector<u4::gelfand>& gArrB, const std::vector<int>& canoB,
+        const Eigen::MatrixXd& transB,
+        const std::vector<u4::gelfand>& gArrC, const std::vector<int>& canoC,
+        const Eigen::MatrixXd& transC,
+        const WigU4U3_coeffs& u4Coeffs,
+        U4SU2SU2<coeffs_t>& coeffs,
+        U4SU2SU2TuckerWorkspace& ws)
+    {
+      using RowMatXd = U4SU2SU2TuckerWorkspace::RowMatXd;
+      using RowMatMap = Eigen::Map<RowMatXd>;
+      using ConstRowMatMap = Eigen::Map<const RowMatXd>;
+
+      const size_t ZA = static_cast<size_t>(transA.cols());
+      const size_t ZB = static_cast<size_t>(transB.cols());
+      const size_t ZC = static_cast<size_t>(transC.cols());
+      const size_t E  = static_cast<size_t>(etamax);
+      if (ZA == 0 || ZB == 0 || ZC == 0 || E == 0 ||
+          canoA.empty() || canoB.empty() || canoC.empty())
+        return;
+
+      auto& cgcs = utils::cgcs();
+      auto& wigU3U2db = u3::wigU3U2db();
+
+      ws.transA_rm = transA;
+      ws.transB_rm = transB;
+      ws.transC_rm = transC;
+
+      // Flat CSR bucketing of canoC indices by mm3 = MLambdax2.
+      int min_mm3 = gArrC[canoC[0]].MLambdax2();
+      int max_mm3 = min_mm3;
+      for (size_t iC = 1; iC < canoC.size(); ++iC)
+      {
+        const int mm3 = gArrC[canoC[iC]].MLambdax2();
+        if (mm3 < min_mm3) min_mm3 = mm3;
+        if (mm3 > max_mm3) max_mm3 = mm3;
+      }
+      const size_t n_buckets = static_cast<size_t>(max_mm3 - min_mm3 + 1);
+      ws.bucket_offsets.assign(n_buckets + 1, 0);
+      for (size_t iC = 0; iC < canoC.size(); ++iC)
+      {
+        const size_t b =
+            static_cast<size_t>(gArrC[canoC[iC]].MLambdax2() - min_mm3);
+        ++ws.bucket_offsets[b + 1];
+      }
+      for (size_t b = 0; b < n_buckets; ++b)
+        ws.bucket_offsets[b + 1] += ws.bucket_offsets[b];
+      ws.bucket_cursor.assign(ws.bucket_offsets.begin(),
+                              ws.bucket_offsets.begin() + n_buckets);
+      ws.bucket_indices.resize(canoC.size());
+      for (size_t iC = 0; iC < canoC.size(); ++iC)
+      {
+        const size_t b =
+            static_cast<size_t>(gArrC[canoC[iC]].MLambdax2() - min_mm3);
+        ws.bucket_indices[ws.bucket_cursor[b]++] = iC;
+      }
+
+      const size_t zc_e    = ZC * E;
+      const size_t zb_zc_e = ZB * zc_e;
+
+      ws.ta_act.clear();
+      ws.mb_act.clear();
+      ws.y_row.resize(static_cast<Eigen::Index>(E));
+      size_t nA_act = 0;
+
+      for (size_t iA = 0; iA < canoA.size(); ++iA)
+      {
+        const auto& gA = gArrA[canoA[iA]];
+        const int jj1 = gA.Lambdax2();
+        const int mm1 = gA.MLambdax2();
+        const u3::irrep u3A(gA.n13() - gA.n44(), gA.n23() - gA.n44(),
+                            gA.n33() - gA.n44());
+
+        ws.tb_act.clear();
+        ws.mc_act.clear();
+        size_t nB_act = 0;
+
+        for (size_t iB = 0; iB < canoB.size(); ++iB)
+        {
+          const auto& gB = gArrB[canoB[iB]];
+          const int jj2 = gB.Lambdax2();
+          const int mm2 = gB.MLambdax2();
+          const int mm3 = mm1 + mm2;
+          if (mm3 < min_mm3 || mm3 > max_mm3) continue;
+
+          const size_t b = static_cast<size_t>(mm3 - min_mm3);
+          const size_t b_beg = ws.bucket_offsets[b];
+          const size_t b_end = ws.bucket_offsets[b + 1];
+          if (b_beg == b_end) continue;
+
+          const u3::irrep u3B(gB.n13() - gB.n44(), gB.n23() - gB.n44(),
+                              gB.n33() - gB.n44());
+          const int jj_min = std::abs(jj1 - jj2);
+          const int jj_max = jj1 + jj2;
+
+          bool any_c = false;
+          for (size_t bi = b_beg; bi < b_end; ++bi)
+          {
+            const size_t iC = ws.bucket_indices[bi];
+            const auto& gC = gArrC[canoC[iC]];
+            const int jj3 = gC.Lambdax2();
+            if (jj3 < jj_min || jj3 > jj_max) continue;
+
+            const double cgc = cgcs.get({jj1, jj2, jj3, mm1, mm2, mm3});
+            if (cgc == 0.0) continue;
+
+            const auto accU4 = u4Coeffs.find_block(
+                u3A, u3B,
+                u3::irrep(gC.n13() - gC.n44(), gC.n23() - gC.n44(),
+                          gC.n33() - gC.n44()));
+            if (accU4.size() == 0) continue;
+
+            const auto accU3 = wigU3U2db.get(
+                gA.n13(), gA.n23(), gA.n33(), gA.n12(), gA.n22(),
+                gB.n13(), gB.n23(), gB.n33(), gB.n12(), gB.n22(),
+                gC.n13(), gC.n23(), gC.n33(), gC.n12(), gC.n22());
+            if (accU3.size() == 0) continue;
+
+            if (!any_c)
+            {
+              const size_t old_b = ws.tb_act.size();
+              ws.tb_act.resize(old_b + ZB);
+              std::copy_n(ws.transB_rm.row(static_cast<Eigen::Index>(iB)).data(),
+                          ZB, ws.tb_act.data() + old_b);
+              ws.mc_act.resize((nB_act + 1) * zc_e, 0.0);
+              ++nB_act;
+              any_c = true;
+            }
+
+            // y(e) = cgc * sum_r accU3(r) * accU4(r, e)
+            ws.y_row.noalias() = (cgc * accU3) * accU4;
+            RowMatMap(ws.mc_act.data() + (nB_act - 1) * zc_e, ZC, E).noalias() +=
+                ws.transC_rm.row(static_cast<Eigen::Index>(iC)).transpose() *
+                ws.y_row;
+          }
+        }
+
+        if (nB_act > 0)
+        {
+          // Mode 2: contract iB -> z2 via one GEMM.
+          const size_t old_a = ws.ta_act.size();
+          ws.ta_act.resize(old_a + ZA);
+          std::copy_n(ws.transA_rm.row(static_cast<Eigen::Index>(iA)).data(),
+                      ZA, ws.ta_act.data() + old_a);
+
+          ws.mb_act.resize((nA_act + 1) * zb_zc_e);
+          RowMatMap(ws.mb_act.data() + nA_act * zb_zc_e, ZB, zc_e).noalias() =
+              ConstRowMatMap(ws.tb_act.data(), nB_act, ZB).transpose() *
+              ConstRowMatMap(ws.mc_act.data(), nB_act, zc_e);
+          ++nA_act;
+        }
+      }
+
+      if (nA_act > 0)
+      {
+        // Mode 3: contract iA -> z1 via one GEMM directly into coeffs(z1,z2,z3,e).
+        RowMatMap(&coeffs[0], ZA, zb_zc_e).noalias() =
+            ConstRowMatMap(ws.ta_act.data(), nA_act, ZA).transpose() *
+            ConstRowMatMap(ws.mb_act.data(), nA_act, zb_zc_e);
+      }
+    }
+  } // namespace detail
+
   // generate all Wigner U(4)->SU(2)xSU(2) coefficients for multiple
   // values of ss1, tt1, ss2, tt2, ss3, tt3
   inline auto
@@ -63,6 +255,7 @@ namespace u4
 
     std::vector<std::tuple<int, int, int>> tArr;
     std::vector<U4SU2SU2<coeffs_t>> coeffs;
+    detail::U4SU2SU2TuckerWorkspace tucker_ws;
 
     int i, j, k;
     for (j = 0; j < pArrB.size(); j++)
@@ -101,59 +294,9 @@ namespace u4
             double cgcS = cgcs.get({SSA, SSB, SSC, SSA, mmsB, SSC}),
                    cgcT = cgcs.get({TTA, TTB, TTC, TTA, mmtB, TTC});
 
-            for (int iA = 0; iA < canoA.size(); iA++)
-            {
-              const auto& gA = gArrA[canoA[iA]];
-
-              for (int iB = 0; iB < canoB.size(); iB++)
-              {
-                const auto& gB = gArrB[canoB[iB]];
-
-                for (int iC = 0; iC < canoC.size(); iC++)
-                {
-                  const auto& gC = gArrC[canoC[iC]];
-
-                  auto accU4 = u4CoeffsTable->find_block(
-                    u3::irrep(gA.n13() - gA.n44(), gA.n23() - gA.n44(),
-                              gA.n33() - gA.n44()),
-                    u3::irrep(gB.n13() - gB.n44(), gB.n23() - gB.n44(),
-                              gB.n33() - gB.n44()),
-                    u3::irrep(gC.n13() - gC.n44(), gC.n23() - gC.n44(),
-                              gC.n33() - gC.n44()));
-                  if (accU4.size() == 0) continue;
-
-                  int jj1 = gA.Lambdax2(), mm1 = gA.MLambdax2(),
-                      jj2 = gB.Lambdax2(), mm2 = gB.MLambdax2(),
-                      jj3 = gC.Lambdax2(), mm3 = gC.MLambdax2();
-
-                  if ((mm1 + mm2) == mm3 && 
-                       std::fabs(jj1 - jj2) <= jj3 && (jj1 + jj2) >= jj3)
-                  {
-                    double cgc = cgcs.get({jj1, jj2, jj3, mm1, mm2, mm3});
-
-                    auto accU3 = wigU3U2db.get(
-                      gA.n13(), gA.n23(), gA.n33(), gA.n12(), gA.n22(), 
-                      gB.n13(), gB.n23(), gB.n33(), gB.n12(), gB.n22(),
-                      gC.n13(), gC.n23(), gC.n33(), gC.n12(), gC.n22());
-                    if (accU3.size() == 0) continue;
-
-                    for (int e = 0; e < etamax; e++)   
-                      for (int z1 = 0; z1 < ZA; z1++)
-                        for (int z2 = 0; z2 < ZB; z2++)
-                          for (int z3 = 0; z3 < ZC; z3++)
-                          {
-                            double y = 0.0;
-                            for (int r = 0; r < accU4.rows(); r++)
-                              y += accU4(r,e) * accU3(r);
-                            
-                            coeffs_temp(z1, z2, z3, e)
-                              += y * cgc * transA(iA, z1)
-                               * transB(iB, z2) * transC(iC, z3);
-                          }
-                  }
-                }
-              }
-            }
+            detail::contract_u4su2su2_tucker(
+                etamax, gArrA, canoA, transA, gArrB, canoB, transB,
+                gArrC, canoC, transC, *u4CoeffsTable, coeffs_temp, tucker_ws);
 
             /*
             coeffs_temp /= (cgcS * cgcT);
@@ -282,61 +425,10 @@ namespace u4
       auto u4Coeffs = wigU4U3db.get_coeffs(pA.irr(), pB.irr(), pC.irr());
       assert(u4Coeffs);   // etamax > 0 guaranteed by the caller
 
-      for (int iA = 0; iA < canoA.size(); iA++)
-      {
-        const auto& gA = gArrA[canoA[iA]];
-        int jj1 = gA.Lambdax2(), mm1 = gA.MLambdax2();
-
-        for (int iB = 0; iB < canoB.size(); iB++)
-        {
-          const auto& gB = gArrB[canoB[iB]];
-          int jj2 = gB.Lambdax2(), mm2 = gB.MLambdax2();
-
-          for (int iC = 0; iC < canoC.size(); iC++)
-          {
-            const auto& gC = gArrC[canoC[iC]];
-            int jj3 = gC.Lambdax2(), mm3 = gC.MLambdax2();
-
-            // Cheap CG selection (weight + triangle) before the expensive
-            // wigU4U3 / wigU3U2db lookups: cgc == 0 -> no contribution.
-            double cgc = cgcs.get({jj1, jj2, jj3, mm1, mm2, mm3});
-            if (std::fabs(cgc) == 0.0) continue;
-
-            auto accU4 = u4Coeffs->find_block(
-              u3::irrep(gA.n13() - gA.n44(), gA.n23() - gA.n44(), gA.n33() - gA.n44()),
-              u3::irrep(gB.n13() - gB.n44(), gB.n23() - gB.n44(), gB.n33() - gB.n44()),
-              u3::irrep(gC.n13() - gC.n44(), gC.n23() - gC.n44(), gC.n33() - gC.n44()));
-            if (accU4.size() == 0) continue;
-
-            auto accU3 = wigU3U2db.get(
-              gA.n13(), gA.n23(), gA.n33(), gA.n12(), gA.n22(),
-              gB.n13(), gB.n23(), gB.n33(), gB.n12(), gB.n22(),
-              gC.n13(), gC.n23(), gC.n33(), gC.n12(), gC.n22());
-            if (accU3.size() == 0) continue;
-
-            // y(e) = cgc * sum_r accU4(r,e)*accU3(r) depends only on e, so
-            // compute it once per e instead of per (z1,z2,z3); hoist trans.
-            for (int e = 0; e < etamax; e++)
-            {
-              double y = 0.0;
-              for (int r = 0; r < accU4.rows(); r++)
-                y += accU4(r, e) * accU3(r);
-              double yc = y * cgc;
-
-              for (int z1 = 0; z1 < ZA; z1++)
-              {
-                double a = transA(iA, z1);
-                for (int z2 = 0; z2 < ZB; z2++)
-                {
-                  double ab = a * transB(iB, z2);
-                  for (int z3 = 0; z3 < ZC; z3++)
-                    coeffs(z1, z2, z3, e) += yc * ab * transC(iC, z3);
-                }
-              }
-            }
-          }
-        }
-      }
+      thread_local detail::U4SU2SU2TuckerWorkspace tucker_ws;
+      detail::contract_u4su2su2_tucker(
+          etamax, gArrA, canoA, transA, gArrB, canoB, transB,
+          gArrC, canoC, transC, *u4Coeffs, coeffs, tucker_ws);
       /*
       coeffs /= (cgcS * cgcT);
       for (int row = 0; row < coeffs.rows(); row++)

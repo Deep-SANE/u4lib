@@ -18,6 +18,7 @@
 #include "U4_U6Z6Coeffs.h"
 #include "U4basis.h"
 
+#include <U3_U9Coeffs.h>
 #include <ND.h>
 #include <so3Coeffs/SO3_CGC.h>
 #include <so3Coeffs/SO3_Racah.h>
@@ -55,6 +56,10 @@ namespace u4
 */
     U4U9<coeffs_t> U(etaACmax, etaBDmax, etaAB_CDmax,
                      etaABmax, etaCDmax, etaAC_BDmax);
+
+    // Reuse the identical 2-GEMM dynamic-order contractor from u3lib.
+    u3::detail::U9Contractor contractor(etaABmax, etaCDmax, etaAB_CDmax,
+                                        etaACmax, etaBDmax, etaAC_BDmax);
 
     // couple u4AB and u4C
     auto [u4AB_C, etamaxsAB_C] = u4::decomposition(u4AB, u4C);
@@ -101,44 +106,12 @@ namespace u4
                  etamaxAC_B);
 #endif
 
-      for (int eAC = 0; eAC < etaACmax; eAC++)
-        for (int eBD = 0; eBD < etaBDmax; eBD++)
-          for (int eAB_CD = 0; eAB_CD < etaAB_CDmax; eAB_CD++)
-            for (int eAB = 0; eAB < etaABmax; eAB++)
-              for (int eCD = 0; eCD < etaCDmax; eCD++)
-                for (int eAC_BD = 0; eAC_BD < etaAC_BDmax; eAC_BD++)
-                {
-                  // destination is fixed across the three summation loops:
-                  // resolve the 6-dim flatten once (accumulation order and
-                  // multiplication association unchanged -> bit-identical)
-                  double& dest = U(eAC, eBD, eAB_CD, eAB, eCD, eAC_BD);
-
-                  for (int eAC_B = 0; eAC_B < etamaxAC_B; eAC_B++)
-                    for (int eAB_C = 0; eAB_C < etamaxsAB_C[i]; eAB_C++)
-                    {
-#if defined(U4LIB_ENABLE_U4U6_CACHE) && defined(U4LIB_ENABLE_U4Z6_CACHE)
-                      // Z6 does not depend on eABC_D
-                      const double z6 = Z6(eAB, eAB_C, eAC, eAC_B);
-
-                      for (int eABC_D = 0; eABC_D < etaABC_Dmax; eABC_D++)
-                        dest += U6_1(eAC_B, eABC_D, eBD, eAC_BD)
-                              * z6
-                              * U6_2(eAB_C, eABC_D, eCD, eAB_CD);
-#else
-                      const double z6 =
-                          Z6[((eAB * etamaxsAB_C[i] + eAB_C) * etaACmax +
-                              eAC) * etamaxAC_B + eAC_B];
-
-                      for (int eABC_D = 0; eABC_D < etaABC_Dmax; eABC_D++)
-                        dest += U6_1[((eAC_B * etaABC_Dmax + eABC_D) * etaBDmax +
-                                      eBD) * etaAC_BDmax + eAC_BD]
-                              * z6
-                              * U6_2[((eAB_C * etaABC_Dmax + eABC_D) * etaCDmax +
-                                      eCD) * etaAB_CDmax + eAB_CD];
-#endif
-                    }
-                }
+      contractor.accumulate(Z6.data().data(), U6_1.data().data(),
+                            U6_2.data().data(), etamaxAC_B, etamaxsAB_C[i],
+                            etaABC_Dmax);
     }
+
+    contractor.finalize(U);
 
     for (int i = 0; i < U.size(); i++)
       if (std::fabs(U[i]) < 1e-14) U[i] = 0.0;
@@ -231,6 +204,15 @@ namespace u4
       int etaABmax, int etaCDmax, int etaABCDmax, 
       int etaACmax, int etaBDmax, int etaACBDmax)
     {
+#if defined(U4LIB_ENABLE_U4U6_CACHE) && defined(U4LIB_ENABLE_U4Z6_CACHE)
+      // When U6/Z6 caches are enabled, U9 fetches cached U6/Z6 tables directly
+      // and never reads the Gelfand bases.
+      static const std::vector<u4::gelfand> empty_g;
+      return U9(u4A, empty_g, u4B, empty_g, u4C, empty_g, u4D, empty_g,
+                u4AB, empty_g, u4CD, empty_g, u4AC, empty_g, u4BD, empty_g,
+                u4ABCD, empty_g, etaABmax, etaCDmax, etaABCDmax, etaACmax,
+                etaBDmax, etaACBDmax).data();
+#else
       std::vector<u4::gelfand> gArrA = u4::gelfandBasis(u4A),
                                gArrB = u4::gelfandBasis(u4B),
                                gArrC = u4::gelfandBasis(u4C),
@@ -245,6 +227,7 @@ namespace u4
                 u4CD, gArrCD, u4AC, gArrAC, u4BD, gArrBD, u4ABCD, gArrABCD,
                 etaABmax, etaCDmax, etaABCDmax, etaACmax, etaBDmax,
                 etaACBDmax).data();
+#endif
     }
 
   public:
