@@ -50,14 +50,6 @@ namespace u4
              static_cast<uint32_t>(r.P3());
     }
 
-    // parity of sum_{all 9} (P1 + P2) for U(4) 9-irrep 144-fold symmetry
-    inline bool u9_sigma4_odd(const std::array<u4::irrep, 9>& u)
-    {
-      int s = 0;
-      for (const auto& r : u) s += r.P1() + r.P2();
-      return (s & 1) != 0;
-    }
-
   } // namespace detail
 } // namespace u4
 

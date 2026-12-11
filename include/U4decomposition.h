@@ -14,6 +14,19 @@ namespace u4
   inline std::pair<std::vector<u4::irrep>, std::vector<int>>
   decomposition(const u4::irrep& u41, const u4::irrep& u42)
   {
+    if (u41.P1() == 0 && u41.P2() == 0 && u41.P3() == 0)
+    {
+      u4::irrep r = u42;
+      r.normalize();
+      return {{r}, {1}};
+    }
+    if (u42.P1() == 0 && u42.P2() == 0 && u42.P3() == 0)
+    {
+      u4::irrep r = u41;
+      r.normalize();
+      return {{r}, {1}};
+    }
+
     std::vector<u4::irrep> u4cs;
     std::vector<int> etamaxs;
 

@@ -143,6 +143,12 @@ namespace test
             require(kz_S[i] == i, "RME_S ket_zeta zero-based");
           }
           require(rme_S.rows() == z && rme_S.cols() == z, "RME_S shape");
+          const double exp_S = std::sqrt(p.SS() / 2.0 * (p.SS() / 2.0 + 1.0) *
+                                         (p.SS() + 1.0) * (p.TT() + 1.0));
+          for (int i = 0; i < z; ++i)
+            for (int j = 0; j < z; ++j)
+              near(rme_S(i, j), (i == j) ? exp_S : 0.0,
+                   "RME_S diagonal only for zeta > 1");
 
           std::vector<int> bz_T, kz_T;
           auto rme_T = u4::RME_T(p, p, bz_T, kz_T);
@@ -153,6 +159,22 @@ namespace test
             require(kz_T[i] == i, "RME_T ket_zeta zero-based");
           }
           require(rme_T.rows() == z && rme_T.cols() == z, "RME_T shape");
+          const double exp_T = std::sqrt(p.TT() / 2.0 * (p.TT() / 2.0 + 1.0) *
+                                         (p.TT() + 1.0) * (p.SS() + 1.0));
+          for (int i = 0; i < z; ++i)
+            for (int j = 0; j < z; ++j)
+              near(rme_T(i, j), (i == j) ? exp_T : 0.0,
+                   "RME_T diagonal only for zeta > 1");
+
+          // Verify RME_T vanishes when SS differs even if TT matches.
+          auto it2 = std::find_if(basis.begin(), basis.end(),
+                                  [&](const auto& q)
+                                  { return q.TT() == p.TT() && q.SS() != p.SS(); });
+          require(it2 != basis.end(), "Found state with same TT and different SS");
+          auto p_diffS = *it2;
+          std::vector<int> bz_Td, kz_Td;
+          auto rme_Td = u4::RME_T(p, p_diffS, bz_Td, kz_Td);
+          near(rme_Td.norm(), 0.0, "RME_T must vanish when SS differs");
 
           std::vector<int> bz_U, kz_U;
           auto rme_U = u4::RME_U(p, p, bz_U, kz_U);

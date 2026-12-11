@@ -30,7 +30,7 @@ namespace u4
     {
       for (int j = 0; j < RME.cols(); j++)
       {
-        if (bra.SS() != ket.SS() || bra.TT() != ket.TT())
+        if (bra.SS() != ket.SS() || bra.TT() != ket.TT() || i != j)
         {
           RME(i, j) = 0.0;
         }
@@ -65,7 +65,7 @@ namespace u4
     {
       for (int j = 0; j < RME.cols(); j++)
       {
-        if (bra.TT() != ket.TT() || bra.TT() != ket.TT())
+        if (bra.SS() != ket.SS() || bra.TT() != ket.TT() || i != j)
         {
           RME(i, j) = 0.0;
         }
