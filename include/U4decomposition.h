@@ -244,63 +244,114 @@ namespace u4
     }
     */
 
-    // Implementation based on http://arxiv.org/abs/quant-ph/9704014v1
+    // Implementation based on http://arxiv.org/abs/quant-ph/9704014v1,
+    // with exact scalar, Pieri (1-row / dual 1-row), symmetry (swap + conj),
+    // and closed-form e3 count fast paths.
+    int a1 = u4a.P1(), a2 = u4a.P2(), a3 = u4a.P3();
+    int b1 = u4b.P1(), b2 = u4b.P2(), b3 = u4b.P3();
+    int c1 = u4c.P1(), c2 = u4c.P2(), c3 = u4c.P3();
 
-    // first irrep
-    int l1 = u4a.n14() - u4a.n44(),
-        l2 = u4a.n24() - u4a.n44(),
-        l3 = u4a.n34() - u4a.n44();
+    // Exact scalar fast paths.
+    if ((a1 | a2 | a3) == 0)
+      return (b1 == c1 && b2 == c2 && b3 == c3) ? 1 : 0;
+    if ((b1 | b2 | b3) == 0)
+      return (a1 == c1 && a2 == c2 && a3 == c3) ? 1 : 0;
+    if ((c1 | c2 | c3) == 0)
+      return (a1 == b3 && a2 == b2 && a3 == b1) ? 1 : 0;
 
-    // second irrep
-    int m1 = u4b.n14() - u4b.n44(),
-        m2 = u4b.n24() - u4b.n44(),
-        m3 = u4b.n34() - u4b.n44();
-
-    // third irrep
-    int x = l1 + l2 + l3 // u4a.quanta() 
-          + m1 + m2 + m3 // u4b.quanta() 
-          - u4c.quanta();
-
-    if(x % 4 != 0) return 0;
-
-    x /= 4;
-    if ((u4c.n44() + x) < 0) x = - (u4c.n44() + x);
-
-    int n1 = u4c.n14() + x,
-        n2 = u4c.n24() + x,
-        n3 = u4c.n34() + x,
-        n4 = u4c.n44() + x;
-
-    using std::min;
-    using std::max;
-
-    int eta = 0, 
-        e1min = max(0, n2 - l1), 
-        e1max = min(n2 - l2, n1 - l1);
-
-    for (int e1 = e1min; e1 <= e1max; e1++)
+    // Use Eta(a,b,c) = Eta(b,a,c) = Eta(a*,b*,c*) to minimize (m3, m2) on b,
+    // collapsing the e2 loop whenever either factor is 1-row, 2-row, or dual.
+    const int best_no_conj = std::min(b3, a3);
+    const int best_conj = std::min(b1, a1);
+    if (best_conj < best_no_conj ||
+        (best_conj == best_no_conj &&
+         std::min(b1 + b2, a1 + a2) < std::min(b2 + b3, a2 + a3)))
     {
-      int e2min = max(n3 - n2 + e1, 0),
-          e2max = min(min(e1, m3), n3 - n4);
+      std::swap(a1, a3);
+      std::swap(b1, b3);
+      std::swap(c1, c3);
+    }
+    if (a3 < b3 || (a3 == b3 && a2 < b2))
+    {
+      std::swap(a1, b1);
+      std::swap(a2, b2);
+      std::swap(a3, b3);
+    }
 
-      for (int e2 = e2min; e2 <= e2max; e2++)
+    const int l3 = a3, l2 = a2 + a3, l1 = a1 + l2;
+    const int m3 = b3, m2 = b2 + b3, m1 = b1 + m2;
+    const int k3 = c3, k2 = c2 + c3, k1 = c1 + k2;
+
+    const int q = (l1 + l2 + l3) + (m1 + m2 + m3) - (k1 + k2 + k3);
+    if ((q & 3) != 0) return 0;
+
+    const int n4 = q >> 2;
+    if (n4 < 0) return 0;
+
+    const int n1 = k1 + n4;
+    const int n2 = k2 + n4;
+    const int n3 = k3 + n4;
+
+    // Exact Pieri rule for 1-row factor (m2 == m3 == 0) or its conjugate.
+    if (m2 == 0)
+      return (n1 >= l1 && l1 >= n2 && n2 >= l2 &&
+              l2 >= n3 && n3 >= l3 && l3 >= n4)
+                 ? 1
+                 : 0;
+
+    const int e1min = std::max(0, n2 - l1);
+    int e1max = std::min({n2 - l2, n1 - l1, m2});
+    if (e1min > e1max) return 0;
+
+    const int c_a = m2 + n4 - n3 - m3;
+    const int c_b = l3 + m2 - n3;
+    const int c_c = n4 - l3 - m3;
+    const int c_d = l1 + l2 + l3 + 2 * m2 - n1 - n2 - n3;
+    const int c_e = l1 + l2 + m2 - n1 - n2;
+    const int c_f = m2 - m3;
+    const int c_g = l2 - n3 + m2;
+
+    // 2-row factor (m3 == 0) or its conjugate: e2 == 0 only.
+    if (m3 == 0)
+    {
+      e1max = std::min(e1max, n2 - n3);
+      if (e1min > e1max) return 0;
+      const int e3_lo_c = std::max({0, c_c, c_d});
+      const int e3_hi_c = std::min({c_f, n4, m2});
+      int eta = 0;
+      for (int e1 = e1min; e1 <= e1max; ++e1)
       {
-        int e3min = max(max(max(max(max(max(
-                      2 * e2 - e1 + m2 + n4 - n3 - m3,
-                      e2 - e1 + l3 + m2 - n3),
-                      e2 + n4 - l3 - m3),
-                      e2 + l1 + l2 + l3 + 2 * m2 - n1 - n2 - n3),
-                      e1 + l1 + l2 + m2 - n1 - n2),
-                      0),
-                      (e2 + l1 + l2 + l3 + 2 * m2 - n1 - n2 - n3) / 2),
-            e3max = min(min(min(min(
-                      m2 - e1,
-                      n4 - m3 + e2),
-                      m2 - m3),
-                      l2 - n3 + m2 - e1 + e2),
-                      m2 - e2);
+        const int lo = std::max({e3_lo_c, e1 + c_e, c_a - e1, c_b - e1});
+        const int hi = std::min({e3_hi_c, m2 - e1, c_g - e1});
+        if (hi >= lo) eta += (hi - lo + 1);
+      }
+      return eta;
+    }
 
-        for (int e3 = e3min; e3 <= e3max; e3++) eta++;
+    const int e2_hi_c = std::min(m3, n3 - n4);
+    int eta = 0;
+    for (int e1 = e1min; e1 <= e1max; ++e1)
+    {
+      const int e2min = std::max(n3 - n2 + e1, 0);
+      const int e2max = std::min(e1, e2_hi_c);
+      if (e2min > e2max) continue;
+
+      const int lo_e1 = std::max(e1 + c_e, 0);
+      const int hi_e1 = std::min(m2 - e1, c_f);
+      if (lo_e1 > hi_e1) continue;
+
+      for (int e2 = e2min; e2 <= e2max; ++e2)
+      {
+        const int e3min = std::max({lo_e1,
+                                    2 * e2 - e1 + c_a,
+                                    e2 - e1 + c_b,
+                                    e2 + c_c,
+                                    e2 + c_d});
+        const int e3max = std::min({hi_e1,
+                                    n4 - m3 + e2,
+                                    c_g - e1 + e2,
+                                    m2 - e2});
+        if (e3max >= e3min) eta += (e3max - e3min + 1);
       }
     }
 
