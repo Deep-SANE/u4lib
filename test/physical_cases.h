@@ -164,5 +164,57 @@ namespace test
           }
           require(rme_U.rows() == z && rme_U.cols() == z, "RME_U shape");
         });
+
+    suite.run("Phase 4: phys_to_cano recurrences and WigU4SU2SU2 scalar/symmetry fast paths",
+              [&]
+              {
+                // Verify (P1, 0, 0) 2-term recurrence matches STprojection nullspace.
+                for (int P1 = 0; P1 <= 6; ++P1)
+                {
+                  u4::irrep ir(P1, 0, 0);
+                  auto gArr = u4::gelfandBasis(ir);
+                  for (auto p : u4::physicalBasis(ir))
+                  {
+                    auto [c, T] = u4::phys_to_cano(p, p.SS(), p.TT(), gArr);
+                    auto STproj = u4::STprojection(gArr, c);
+                    auto T_ref = utils::null_space(STproj);
+                    require(T.rows() == T_ref.rows() && T.cols() == T_ref.cols(),
+                            "U4 single-row phys_to_cano shape");
+                    near((T - T_ref).norm(), 0.0,
+                         "U4 single-row phys_to_cano vs QR", 1e-11, 0.0);
+                  }
+                }
+                // Compare WigU4SU2SU2_db (scalar + safe S3xZ2 symmetries) against
+                // direct u4::WigU4SU2SU2 across non-sc, (0,P2,0), and unsafe P1=P3>0.
+                std::vector<std::tuple<u4::irrep, u4::irrep, u4::irrep>> triples = {
+                    {{0, 0, 0}, {1, 1, 0}, {1, 1, 0}},
+                    {{1, 1, 0}, {0, 0, 0}, {1, 1, 0}},
+                    {{1, 1, 0}, {0, 1, 1}, {0, 0, 0}}, // output scalar P1 != P3
+                    {{0, 2, 0}, {0, 2, 0}, {0, 0, 0}}, // output scalar (0,P2,0)
+                    {{1, 1, 1}, {1, 1, 1}, {0, 0, 0}}, // unsafe P1=P3>0 fallback!
+                    {{1, 1, 0}, {0, 1, 0}, {2, 0, 1}}, // mixed sc (B self-conj)
+                    {{1, 1, 0}, {1, 0, 0}, {2, 1, 0}}, // all P1!=P3 (full 12-fold)
+                };
+                for (const auto& [A, B, C] : triples)
+                {
+                  int eta = u4::Eta(A, B, C);
+                  auto pa = u4::physicalBasis(A), pb = u4::physicalBasis(B),
+                       pc = u4::physicalBasis(C);
+                  auto [idxs, ref_blocks] = u4::WigU4SU2SU2(eta, pa, pb, pc);
+                  for (size_t t = 0; t < idxs.size(); ++t)
+                  {
+                    auto [ai, bi, ci] = idxs[t];
+                    auto db_v = u4::wigU4SU2SU2db().get_U4SU2SU2(
+                        A.P1(), A.P2(), A.P3(), pa[ai].SS(), pa[ai].TT(),
+                        B.P1(), B.P2(), B.P3(), pb[bi].SS(), pb[bi].TT(),
+                        C.P1(), C.P2(), C.P3(), pc[ci].SS(), pc[ci].TT());
+                    require(db_v.size() == ref_blocks[t].size(),
+                            "WigU4SU2SU2 db vs direct size");
+                    for (size_t k = 0; k < db_v.size(); ++k)
+                      near(db_v[k], ref_blocks[t][k],
+                           "WigU4SU2SU2 db vs direct value", 1e-10, 1e-10);
+                  }
+                }
+              });
   }
 } // namespace test

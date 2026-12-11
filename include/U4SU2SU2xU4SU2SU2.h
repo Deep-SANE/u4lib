@@ -214,6 +214,225 @@ namespace u4
             ConstRowMatMap(ws.mb_act.data(), nA_act, zb_zc_e);
       }
     }
+    // Exact factorial-free scalar closed forms for WigU4SU2SU2. Strictly guards
+    // self-conjugate output scalar: safe for P1 != P3 (all zeta) and (0,P2,0)
+    // (always zeta=1); NEVER applies to P1 == P3 > 0 even when zeta == 1.
+    inline bool try_analytic_wigu4su2su2(const u4::physicalvector& pA,
+                                         const u4::physicalvector& pB,
+                                         const u4::physicalvector& pC,
+                                         int etamax, coeffs_t& out)
+    {
+      if (etamax != 1) return false;
+      const u4::irrep& A = pA.irr();
+      const u4::irrep& B = pB.irr();
+      const u4::irrep& C = pC.irr();
+      const size_t ZA = static_cast<size_t>(pA.zeta());
+      const size_t ZB = static_cast<size_t>(pB.zeta());
+      const size_t ZC = static_cast<size_t>(pC.zeta());
+
+      if (is_scalar(A))
+      {
+        U4SU2SU2<coeffs_t> v(ZA, ZB, ZC, 1);
+        for (size_t z = 0; z < ZB; ++z) v(0, z, z, 0) = 1.0;
+        out = std::move(v.data());
+        return true;
+      }
+      if (is_scalar(B))
+      {
+        U4SU2SU2<coeffs_t> v(ZA, ZB, ZC, 1);
+        for (size_t z = 0; z < ZA; ++z) v(z, 0, z, 0) = 1.0;
+        out = std::move(v.data());
+        return true;
+      }
+      if (is_scalar(C))
+      {
+        const bool non_sc = (A.P1() != A.P3());
+        const bool is_0p20 = (A.P1() == 0 && A.P3() == 0);
+        if (non_sc || is_0p20)
+        {
+          const double sgn = non_sc ? eps4(A) : sign_pow(pA.TT() / 2);
+          const double val =
+              sgn * std::sqrt(static_cast<double>((pA.SS() + 1) * (pA.TT() + 1)) /
+                              static_cast<double>(A.dim()));
+          U4SU2SU2<coeffs_t> v(ZA, ZB, ZC, 1);
+          for (size_t z = 0; z < ZA; ++z) v(z, z, 0, 0) = val;
+          out = std::move(v.data());
+          return true;
+        }
+      }
+      return false;
+    }
+
+    struct WigU4STCanonChoice
+    {
+      u4::irrep cA, cB, cC;
+      int cSSA, cTTA, cSSB, cTTB, cSSC, cTTC;
+      int op; // 0 if already canonical in its valid symmetry subgroup
+    };
+
+    inline bool apply_wigu4st_step_if_valid(char step, u4::irrep& A, int& SSA,
+                                            int& TTA, u4::irrep& B, int& SSB,
+                                            int& TTB, u4::irrep& C, int& SSC,
+                                            int& TTC)
+    {
+      if (step == 'S')
+      {
+        std::swap(A, B);
+        std::swap(SSA, SSB);
+        std::swap(TTA, TTB);
+        return true;
+      }
+      if (step == 'X')
+      {
+        if (B.P1() == B.P3() || C.P1() == C.P3()) return false;
+        u4::irrep nB = C.conjugate(), nC = B.conjugate();
+        B = nB;
+        C = nC;
+        std::swap(SSB, SSC);
+        std::swap(TTB, TTC);
+        return true;
+      }
+      if (step == 'K')
+      {
+        if (A.P1() == A.P3() || B.P1() == B.P3() || C.P1() == C.P3())
+          return false;
+        A = A.conjugate();
+        B = B.conjugate();
+        C = C.conjugate();
+        return true;
+      }
+      return false;
+    }
+
+    // Select the unique canonical representative within the self-conjugate-safe
+    // symmetry subgroup of S_3 x Z_2. Minimizes dim(B) and (SSB + TTB) so
+    // phys_to_cano(pB, mmsB, mmtB) performs the fewest lowering steps.
+    inline WigU4STCanonChoice canonicalize_wigu4st_m1(const u4::irrep& A,
+                                                      int SSA, int TTA,
+                                                      const u4::irrep& B,
+                                                      int SSB, int TTB,
+                                                      const u4::irrep& C,
+                                                      int SSC, int TTC)
+    {
+      auto rank = [](const u4::irrep& a, int sa, int ta, const u4::irrep& b,
+                     int sb, int tb, const u4::irrep& c, int sc, int tc)
+      {
+        return std::tuple<int, int, uint32_t, int, int, uint32_t, int, int,
+                          uint32_t, int, int>(b.dim(), sb + tb, pack_su4(b), sb,
+                                              tb, pack_su4(a), sa, ta,
+                                              pack_su4(c), sc, tc);
+      };
+
+      u4::irrep bestA = A, bestB = B, bestC = C;
+      int bestSSA = SSA, bestTTA = TTA, bestSSB = SSB, bestTTB = TTB,
+          bestSSC = SSC, bestTTC = TTC;
+      auto best_r = rank(A, SSA, TTA, B, SSB, TTB, C, SSC, TTC);
+      int best_op = 0;
+
+      for (int op = 1; op < 12; ++op)
+      {
+        u4::irrep tA = A, tB = B, tC = C;
+        int tSSA = SSA, tTTA = TTA, tSSB = SSB, tTTB = TTB, tSSC = SSC,
+            tTTC = TTC;
+        bool ok = true;
+        for (int s = 0; s < 4 && u3::detail::kWig12Steps[op][s] != 0; ++s)
+        {
+          if (!apply_wigu4st_step_if_valid(u3::detail::kWig12Steps[op][s], tA,
+                                           tSSA, tTTA, tB, tSSB, tTTB, tC, tSSC,
+                                           tTTC))
+          {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+        const auto r = rank(tA, tSSA, tTTA, tB, tSSB, tTTB, tC, tSSC, tTTC);
+        if (r < best_r)
+        {
+          best_r = r;
+          bestA = tA; bestB = tB; bestC = tC;
+          bestSSA = tSSA; bestTTA = tTTA;
+          bestSSB = tSSB; bestTTB = tTTB;
+          bestSSC = tSSC; bestTTC = tTTC;
+          best_op = op;
+        }
+      }
+      if (bestA == A && bestB == B && bestC == C && bestSSA == SSA &&
+          bestTTA == TTA && bestSSB == SSB && bestTTB == TTB &&
+          bestSSC == SSC && bestTTC == TTC)
+        best_op = 0;
+      return {bestA,   bestB,   bestC,   bestSSA, bestTTA,
+              bestSSB, bestTTB, bestSSC, bestTTC, best_op};
+    }
+
+    inline coeffs_t remap_wigu4st_m1(const coeffs_t& src, const u4::irrep& cA,
+                                     int cSSA, int cTTA, size_t cZA,
+                                     const u4::irrep& cB, int cSSB, int cTTB,
+                                     size_t cZB, const u4::irrep& cC, int cSSC,
+                                     int cTTC, size_t cZC, int op)
+    {
+      char inv_steps[4];
+      int n_steps = 0;
+      for (int s = 3; s >= 0; --s)
+        if (u3::detail::kWig12Steps[op][s] != 0)
+          inv_steps[n_steps++] = u3::detail::kWig12Steps[op][s];
+
+      u4::irrep curA = cA, curB = cB, curC = cC;
+      int curSSA = cSSA, curTTA = cTTA, curSSB = cSSB, curTTB = cTTB,
+          curSSC = cSSC, curTTC = cTTC;
+      size_t curZ[3] = {cZA, cZB, cZC};
+      int perm[3] = {0, 1, 2};
+      double scale = 1.0;
+
+      for (int s = 0; s < n_steps; ++s)
+      {
+        const char st = inv_steps[s];
+        if (st == 'S')
+        {
+          const int dST = (curSSA + curSSB - curSSC + curTTA + curTTB - curTTC) / 2;
+          scale *= phi4(curA, curB, curC) * sign_pow(dST);
+          std::swap(curZ[0], curZ[1]);
+          std::swap(perm[0], perm[1]);
+        }
+        else if (st == 'K')
+        {
+          scale *= eps4(curA) * eps4(curB) * eps4(curC);
+        }
+        else // 'X'
+        {
+          const int dST = (curSSA + curSSB - curSSC + curTTA + curTTB - curTTC) / 2;
+          scale *=
+              phi4(curA, curB, curC) * eps4(curB) * eps4(curC) * sign_pow(dST) *
+              std::sqrt(
+                  static_cast<double>(curB.dim() * (curSSC + 1) * (curTTC + 1)) /
+                  static_cast<double>(curC.dim() * (curSSB + 1) * (curTTB + 1)));
+          std::swap(curZ[1], curZ[2]);
+          std::swap(perm[1], perm[2]);
+        }
+        const bool ok = apply_wigu4st_step_if_valid(
+            st, curA, curSSA, curTTA, curB, curSSB, curTTB, curC, curSSC,
+            curTTC);
+        assert(ok);
+        (void)ok;
+      }
+
+      const size_t dZA = curZ[0], dZB = curZ[1], dZC = curZ[2];
+      coeffs_t dst(dZA * dZB * dZC, 0.0);
+      size_t dz[3], sz[3];
+      for (dz[0] = 0; dz[0] < dZA; ++dz[0])
+        for (dz[1] = 0; dz[1] < dZB; ++dz[1])
+          for (dz[2] = 0; dz[2] < dZC; ++dz[2])
+          {
+            sz[perm[0]] = dz[0];
+            sz[perm[1]] = dz[1];
+            sz[perm[2]] = dz[2];
+            const double val =
+                scale * src[(sz[0] * cZB + sz[1]) * cZC + sz[2]];
+            dst[(dz[0] * dZB + dz[1]) * dZC + dz[2]] =
+                (std::fabs(val) <= 1e-12) ? 0.0 : val;
+          }
+      return dst;
+    }
   } // namespace detail
 
   // generate all Wigner U(4)->SU(2)xSU(2) coefficients for multiple
@@ -467,50 +686,19 @@ namespace u4
       // normalized irreps:
       u4::irrep u4a(P1a, P2a, P3a), u4b(P1b, P2b, P3b), u4c(P1c, P2c, P3c);
       int etamax = Eta(u4a, u4b, u4c);
-      u4::physicalvector pA(u4a,SSa,TTa), pB(u4b,SSb,TTb), pC(u4c,SSc,TTc);
+      u4::physicalvector pA(u4a, SSa, TTa), pB(u4b, SSb, TTb), pC(u4c, SSc, TTc);
 
       if ((etamax == 0) || (pA.zeta() == 0) || (pB.zeta() == 0) ||
-          (pC.zeta() == 0) || (u2::mult(SSa, SSb, SSc) == 0) || 
+          (pC.zeta() == 0) || (u2::mult(SSa, SSb, SSc) == 0) ||
           (u2::mult(TTa, TTb, TTc) == 0))
         return {};
 
-#ifdef U4LIB_ENABLE_WIGU4SU2SU2_CACHE
-      std::array<utils::UInt8, 15> safe_key = {P1a, P2a, P3a, SSa, TTa,
-                                                   P1b, P2b, P3b, SSb, TTb,
-                                                   P1c, P2c, P3c, SSc, TTc};
-
-      uint64_t key_1 = 
-        (uint64_t(safe_key[0]) << 56) | (uint64_t(safe_key[1]) << 48) |
-        (uint64_t(safe_key[2]) << 40) | (uint64_t(safe_key[3]) << 32) |
-        (uint64_t(safe_key[4]) << 24) | (uint64_t(safe_key[5]) << 16) |
-        (uint64_t(safe_key[6]) << 8) | uint64_t(safe_key[7]);
-
-      uint64_t key_2 = 
-        (uint64_t(safe_key[8]) << 56) | (uint64_t(safe_key[9]) << 48) |
-        (uint64_t(safe_key[10]) << 40) | (uint64_t(safe_key[11]) << 32) |
-        (uint64_t(safe_key[12]) << 24) | (uint64_t(safe_key[13]) << 16) |
-        (uint64_t(safe_key[14]) << 8);
-
-      key_type key = {key_1, key_2};
-      /*
-      key_type key = {safe_key[0],  safe_key[1],  safe_key[2],  safe_key[3],
-                      safe_key[4],  safe_key[5],  safe_key[6],  safe_key[7],
-                      safe_key[8],  safe_key[9],  safe_key[10], safe_key[11],
-                      safe_key[12], safe_key[13], safe_key[14]};
-      */
-      auto producer = [etamax, &pA, &pB, &pC](key_type)
-      { return compute(etamax, pA, pB, pC); };
-
-      auto accessor = [](const auto& element) { *p_result_ = element.second; };
-
-      cache_.visit(key, producer, accessor);
-#else
-      *p_result_ = compute(etamax, pA, pB, pC);
-#endif
-      return {std::move(*p_result_), 
+      value_type res = get(P1a, P2a, P3a, SSa, TTa, P1b, P2b, P3b, SSb, TTb,
+                           P1c, P2c, P3c, SSc, TTc);
+      return {std::move(res),
               static_cast<size_t>(pA.zeta()),
               static_cast<size_t>(pB.zeta()),
-              static_cast<size_t>(pC.zeta()), 
+              static_cast<size_t>(pC.zeta()),
               static_cast<size_t>(etamax)};
     }
 
@@ -521,13 +709,46 @@ namespace u4
       // normalized irreps:
       u4::irrep u4a(P1a, P2a, P3a), u4b(P1b, P2b, P3b), u4c(P1c, P2c, P3c);
       int etamax = Eta(u4a, u4b, u4c);
-      u4::physicalvector pA(u4a,SSa,TTa), pB(u4b,SSb,TTb), pC(u4c,SSc,TTc);
+      u4::physicalvector pA(u4a, SSa, TTa), pB(u4b, SSb, TTb), pC(u4c, SSc, TTc);
 
       if ((etamax == 0) || (pA.zeta() == 0) || (pB.zeta() == 0) ||
-          (pC.zeta() == 0) || (u2::mult(SSa, SSb, SSc) == 0) || 
+          (pC.zeta() == 0) || (u2::mult(SSa, SSb, SSc) == 0) ||
           (u2::mult(TTa, TTb, TTc) == 0))
         return {};
 
+      // Bypass cache for verified scalar closed forms (self-conjugate guarded).
+      {
+        value_type analytic;
+        if (detail::try_analytic_wigu4su2su2(pA, pB, pC, etamax, analytic))
+          return analytic;
+      }
+
+      auto compute_miss = [this, etamax, &u4a, &u4b, &u4c, SSa, TTa, SSb, TTb,
+                           SSc, TTc, &pA, &pB, &pC]() -> value_type
+      {
+        if (etamax == 1)
+        {
+          const auto ch = detail::canonicalize_wigu4st_m1(
+              u4a, SSa, TTa, u4b, SSb, TTb, u4c, SSc, TTc);
+          if (ch.op != 0)
+          {
+            value_type src =
+                get(ch.cA.P1(), ch.cA.P2(), ch.cA.P3(), ch.cSSA, ch.cTTA,
+                    ch.cB.P1(), ch.cB.P2(), ch.cB.P3(), ch.cSSB, ch.cTTB,
+                    ch.cC.P1(), ch.cC.P2(), ch.cC.P3(), ch.cSSC, ch.cTTC);
+            const u4::physicalvector cpA(ch.cA, ch.cSSA, ch.cTTA);
+            const u4::physicalvector cpB(ch.cB, ch.cSSB, ch.cTTB);
+            const u4::physicalvector cpC(ch.cC, ch.cSSC, ch.cTTC);
+            return detail::remap_wigu4st_m1(
+                src, ch.cA, ch.cSSA, ch.cTTA, static_cast<size_t>(cpA.zeta()),
+                ch.cB, ch.cSSB, ch.cTTB, static_cast<size_t>(cpB.zeta()), ch.cC,
+                ch.cSSC, ch.cTTC, static_cast<size_t>(cpC.zeta()), ch.op);
+          }
+        }
+        return compute(etamax, pA, pB, pC);
+      };
+
+      value_type res;
 #ifdef U4LIB_ENABLE_WIGU4SU2SU2_CACHE
       std::array<utils::UInt8, 15> safe_key = {P1a, P2a, P3a, SSa, TTa,
                                                    P1b, P2b, P3b, SSb, TTb,
@@ -546,22 +767,14 @@ namespace u4
         (uint64_t(safe_key[14]) << 8) | 0;
 
       key_type key = {key_1, key_2};
-      /*
-      key_type key = {safe_key[0],  safe_key[1],  safe_key[2],  safe_key[3],
-                      safe_key[4],  safe_key[5],  safe_key[6],  safe_key[7],
-                      safe_key[8],  safe_key[9],  safe_key[10], safe_key[11],
-                      safe_key[12], safe_key[13], safe_key[14]};
-      */
-      auto producer = [etamax, &pA, &pB, &pC](key_type)
-      { return compute(etamax, pA, pB, pC); };
-
-      auto accessor = [](const auto& element) { *p_result_ = element.second; };
+      auto producer = [&compute_miss](key_type) { return compute_miss(); };
+      auto accessor = [&res](const auto& element) { res = element.second; };
 
       cache_.visit(key, producer, accessor);
 #else
-      *p_result_ = compute(etamax, pA, pB, pC);
+      res = compute_miss();
 #endif
-      return *p_result_;
+      return res;
     }
 
     friend WigU4SU2SU2_db& wigU4SU2SU2db();

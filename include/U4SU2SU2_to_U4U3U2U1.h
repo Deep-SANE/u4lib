@@ -540,15 +540,53 @@ namespace u4
     {
       std::vector<int> canoBasis = u4::expand_to_gelfand(p.SS(), p.TT(), gArr);
 
-      // build the projection matrix
-      auto STproj = u4::STprojection(gArr, canoBasis);
-      //std::cout << STproj << std::endl;
-      // and solve its null space
+      Eigen::MatrixXd transformation;
+      if (static_cast<int>(canoBasis.size()) == p.zeta())
+      {
+        // Exact dimension at MS=S, MT=T: projection vanishes identically.
+        transformation = Eigen::MatrixXd::Identity(p.zeta(), p.zeta());
+      }
+      else if (p.P2() == 0 && p.P3() == 0)
+      {
+        // Single-row (P1, 0, 0) at MS = MT = S: O(P1) factorial-free 2-term
+        // recurrence (dual (0, 0, P3) delegates here via P1 < P3 conjugation).
+        const int P1 = p.P1();
+        const int SS = p.SS();
+        const int n12 = (P1 + SS) / 2;
+        const int n = (P1 - SS) / 2 + 1;
+        std::vector<double> v(static_cast<std::size_t>(n), 0.0);
+        v[0] = 1.0;
+        for (int k = 1; k < n; ++k)
+        {
+          const double num = static_cast<double>(P1 - n12 - k + 1);
+          const double den = static_cast<double>(n12 - k + 1);
+          v[static_cast<std::size_t>(k)] =
+              -v[static_cast<std::size_t>(k - 1)] * std::sqrt(num / den);
+        }
+        double norm2 = 0.0;
+        for (double x : v) norm2 += x * x;
+        const double inv_norm = 1.0 / std::sqrt(norm2);
+
+        transformation.resize(canoBasis.size(), 1);
+        for (std::size_t i = 0; i < canoBasis.size(); ++i)
+        {
+          const int k = (gArr[canoBasis[i]].n13() - p.n44()) - n12;
+          transformation(static_cast<Eigen::Index>(i), 0) =
+              v[static_cast<std::size_t>(k)] * inv_norm;
+        }
+        if (transformation(0, 0) < 0.0) transformation = -transformation;
+      }
+      else
+      {
+        // build the projection matrix
+        auto STproj = u4::STprojection(gArr, canoBasis);
+        // and solve its null space
 #if defined(NULLSPACE_SOLVER_KRANS)
-      Eigen::MatrixXd transformation = utils::null_space_krans(STproj, p.zeta());
+        transformation = utils::null_space_krans(STproj, p.zeta());
 #else
-      Eigen::MatrixXd transformation = utils::null_space(STproj);
+        transformation = utils::null_space(STproj);
 #endif
+      }
 
       // ensure the nullspace is solved correctly
       assert(p.zeta() == transformation.cols());
