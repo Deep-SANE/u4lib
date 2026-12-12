@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <memory>
+#include <span>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -20,6 +22,7 @@
 
 #include <Cache.h>
 #include <Int.h>
+#include <SharedCoeffs.h>
 #include <so3Coeffs/SO3_CGC.h>
 
 namespace u4
@@ -317,8 +320,8 @@ namespace u4
       auto rank = [](const u4::irrep& a, int sa, int ta, const u4::irrep& b,
                      int sb, int tb, const u4::irrep& c, int sc, int tc)
       {
-        return std::tuple<int, int, uint32_t, int, int, uint32_t, int, int,
-                          uint32_t, int, int>(b.dim(), sb + tb, pack_su4(b), sb,
+        return std::tuple<int, int, uint64_t, int, int, uint64_t, int, int,
+                          uint64_t, int, int>(b.dim(), sb + tb, pack_su4(b), sb,
                                               tb, pack_su4(a), sa, ta,
                                               pack_su4(c), sc, tc);
       };
@@ -365,7 +368,7 @@ namespace u4
               bestSSB, bestTTB, bestSSC, bestTTC, best_op};
     }
 
-    inline coeffs_t remap_wigu4st_m1(const coeffs_t& src, const u4::irrep& cA,
+    inline coeffs_t remap_wigu4st_m1(std::span<const double> src, const u4::irrep& cA,
                                      int cSSA, int cTTA, size_t cZA,
                                      const u4::irrep& cB, int cSSB, int cTTB,
                                      size_t cZB, const u4::irrep& cC, int cSSC,
@@ -404,8 +407,8 @@ namespace u4
           scale *=
               phi4(curA, curB, curC) * eps4(curB) * eps4(curC) * sign_pow(dST) *
               std::sqrt(
-                  static_cast<double>(curB.dim() * (curSSC + 1) * (curTTC + 1)) /
-                  static_cast<double>(curC.dim() * (curSSB + 1) * (curTTB + 1)));
+                  (static_cast<double>(curB.dim()) * (curSSC + 1) * (curTTC + 1)) /
+                  (static_cast<double>(curC.dim()) * (curSSB + 1) * (curTTB + 1)));
           std::swap(curZ[1], curZ[2]);
           std::swap(perm[1], perm[2]);
         }
@@ -545,54 +548,18 @@ namespace u4
     // using key_type = std::array<uint8_t, 15>;
     using key_type = std::array<uint64_t, 2>;
     using value_type = coeffs_t; //Eigen::MatrixXd;
+    using cached_type = std::shared_ptr<const value_type>;
+    using return_type = utils::SharedCoeffs;
 
 #ifdef U4LIB_ENABLE_WIGU4SU2SU2_CACHE
-    utils::Cache<key_type, value_type> cache_;
+    utils::Cache<key_type, cached_type> cache_;
 #endif
-
-    inline static value_type* p_result_ = nullptr;
-#pragma omp threadprivate(p_result_)
 
   public:
-    static void initialize()
-    {
-      assert(p_result_ == nullptr);
-      p_result_ = new value_type;
-    }
-
-    static void finalize()
-    {
-      assert(p_result_ != nullptr);
-      delete p_result_;
-      p_result_ = nullptr;
-    }
-
-    static void initialize_thread()
-    {
-#ifdef USE_OPENMP
-      if (omp_get_thread_num() == 0)
-      {
-        assert(p_result_ != nullptr);
-      }
-      else
-      {
-        assert(p_result_ == nullptr);
-        p_result_ = new value_type;
-      }
-#endif
-    }
-
-    static void finalize_thread()
-    {
-#ifdef USE_OPENMP
-      if (omp_get_thread_num() != 0)
-      {
-        assert(p_result_ != nullptr);
-        delete p_result_;
-        p_result_ = nullptr;
-      }
-#endif
-    }
+    static void initialize() { }
+    static void finalize() { }
+    static void initialize_thread() { }
+    static void finalize_thread() { }
 
   private:
     // This class is a singleton, and cannot be instantiated directly:
@@ -600,9 +567,9 @@ namespace u4
     WigU4SU2SU2_db(const WigU4SU2SU2_db&) = delete;
     WigU4SU2SU2_db& operator=(const WigU4SU2SU2_db&) = delete;
 
-    static value_type compute(int etamax, const u4::physicalvector& pA,
-                              const u4::physicalvector& pB,
-                              const u4::physicalvector& pC)
+    static cached_type compute(int etamax, const u4::physicalvector& pA,
+                               const u4::physicalvector& pB,
+                               const u4::physicalvector& pC)
     {
 #ifdef TIME_WIGU4SU2SU2
       static std::chrono::duration<double> wigu4su2su2_time(0);
@@ -675,13 +642,13 @@ namespace u4
       }
 #endif
 
-      return coeffs.data();
+      return std::make_shared<const value_type>(coeffs.data());
     }
 
   public:
-    U4SU2SU2<value_type> get_U4SU2SU2(int P1a, int P2a, int P3a, int SSa, int TTa,
-                             int P1b, int P2b, int P3b, int SSb, int TTb,
-                             int P1c, int P2c, int P3c, int SSc, int TTc)
+    U4SU2SU2<return_type> get_U4SU2SU2(int P1a, int P2a, int P3a, int SSa, int TTa,
+                              int P1b, int P2b, int P3b, int SSb, int TTb,
+                              int P1c, int P2c, int P3c, int SSc, int TTc)
     {
       // normalized irreps:
       u4::irrep u4a(P1a, P2a, P3a), u4b(P1b, P2b, P3b), u4c(P1c, P2c, P3c);
@@ -693,8 +660,8 @@ namespace u4
           (u2::mult(TTa, TTb, TTc) == 0))
         return {};
 
-      value_type res = get(P1a, P2a, P3a, SSa, TTa, P1b, P2b, P3b, SSb, TTb,
-                           P1c, P2c, P3c, SSc, TTc);
+      return_type res = get(P1a, P2a, P3a, SSa, TTa, P1b, P2b, P3b, SSb, TTb,
+                            P1c, P2c, P3c, SSc, TTc);
       return {std::move(res),
               static_cast<size_t>(pA.zeta()),
               static_cast<size_t>(pB.zeta()),
@@ -702,9 +669,9 @@ namespace u4
               static_cast<size_t>(etamax)};
     }
 
-    value_type get(int P1a, int P2a, int P3a, int SSa, int TTa,
-                            int P1b, int P2b, int P3b, int SSb, int TTb,
-                            int P1c, int P2c, int P3c, int SSc, int TTc)
+    return_type get(int P1a, int P2a, int P3a, int SSa, int TTa,
+                    int P1b, int P2b, int P3b, int SSb, int TTb,
+                    int P1c, int P2c, int P3c, int SSc, int TTc)
     {
       // normalized irreps:
       u4::irrep u4a(P1a, P2a, P3a), u4b(P1b, P2b, P3b), u4c(P1c, P2c, P3c);
@@ -720,11 +687,11 @@ namespace u4
       {
         value_type analytic;
         if (detail::try_analytic_wigu4su2su2(pA, pB, pC, etamax, analytic))
-          return analytic;
+          return return_type(std::move(analytic));
       }
 
       auto compute_miss = [this, etamax, &u4a, &u4b, &u4c, SSa, TTa, SSb, TTb,
-                           SSc, TTc, &pA, &pB, &pC]() -> value_type
+                           SSc, TTc, &pA, &pB, &pC]() -> cached_type
       {
         if (etamax == 1)
         {
@@ -732,23 +699,23 @@ namespace u4
               u4a, SSa, TTa, u4b, SSb, TTb, u4c, SSc, TTc);
           if (ch.op != 0)
           {
-            value_type src =
+            return_type src =
                 get(ch.cA.P1(), ch.cA.P2(), ch.cA.P3(), ch.cSSA, ch.cTTA,
                     ch.cB.P1(), ch.cB.P2(), ch.cB.P3(), ch.cSSB, ch.cTTB,
                     ch.cC.P1(), ch.cC.P2(), ch.cC.P3(), ch.cSSC, ch.cTTC);
             const u4::physicalvector cpA(ch.cA, ch.cSSA, ch.cTTA);
             const u4::physicalvector cpB(ch.cB, ch.cSSB, ch.cTTB);
             const u4::physicalvector cpC(ch.cC, ch.cSSC, ch.cTTC);
-            return detail::remap_wigu4st_m1(
-                src, ch.cA, ch.cSSA, ch.cTTA, static_cast<size_t>(cpA.zeta()),
-                ch.cB, ch.cSSB, ch.cTTB, static_cast<size_t>(cpB.zeta()), ch.cC,
-                ch.cSSC, ch.cTTC, static_cast<size_t>(cpC.zeta()), ch.op);
+            return std::make_shared<const value_type>(
+                detail::remap_wigu4st_m1(
+                    src, ch.cA, ch.cSSA, ch.cTTA, static_cast<size_t>(cpA.zeta()),
+                    ch.cB, ch.cSSB, ch.cTTB, static_cast<size_t>(cpB.zeta()), ch.cC,
+                    ch.cSSC, ch.cTTC, static_cast<size_t>(cpC.zeta()), ch.op));
           }
         }
         return compute(etamax, pA, pB, pC);
       };
 
-      value_type res;
 #ifdef U4LIB_ENABLE_WIGU4SU2SU2_CACHE
       std::array<utils::UInt8, 15> safe_key = {P1a, P2a, P3a, SSa, TTa,
                                                    P1b, P2b, P3b, SSb, TTb,
@@ -767,20 +734,23 @@ namespace u4
         (uint64_t(safe_key[14]) << 8) | 0;
 
       key_type key = {key_1, key_2};
+      cached_type ptr;
       auto producer = [&compute_miss](key_type) { return compute_miss(); };
-      auto accessor = [&res](const auto& element) { res = element.second; };
+      auto accessor = [&ptr](const auto& element) { ptr = element.second; };
 
       cache_.visit(key, producer, accessor);
+      return return_type(std::move(ptr));
 #else
-      res = compute_miss();
+      return return_type(compute_miss());
 #endif
-      return res;
     }
 
     friend WigU4SU2SU2_db& wigU4SU2SU2db();
 
 #ifdef U4LIB_ENABLE_WIGU4SU2SU2_CACHE
     void clear() { cache_.clear(); }
+#else
+    void clear() { }
 #endif
   };
 

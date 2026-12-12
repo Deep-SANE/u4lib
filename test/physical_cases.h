@@ -238,5 +238,60 @@ namespace test
                   }
                 }
               });
+
+    suite.run("WigU4SU2SU2 zero-copy SharedCoeffs: simultaneous live handles and clear() safety",
+              [&]
+              {
+                // Non-const handles test C++20 requires constraints on U4SU2SU2<SharedCoeffs>.
+                auto w1 = u4::wigU4SU2SU2db().get_U4SU2SU2(
+                    2, 0, 2, 2, 2, 2, 0, 2, 2, 2, 2, 0, 2, 2, 2);
+                require(w1.size() == 24 && !w1.empty(), "WigU4SU2SU2 handle w1 size");
+                const double* ptr1 = w1.data().data();
+                std::span<const double> sp1 = w1.data();
+                require(sp1.size() == 24 && sp1.data() == ptr1,
+                        "WigU4SU2SU2 SharedCoeffs implicit std::span");
+                std::vector<double> vec1 = u4::wigU4SU2SU2db().get(
+                    2, 0, 2, 2, 2, 2, 0, 2, 2, 2, 2, 0, 2, 2, 2);
+                require(vec1.size() == 24, "WigU4SU2SU2 SharedCoeffs implicit std::vector");
+                u4::U4SU2SU2<u4::coeffs_t> owned1 = w1;
+                require(owned1.size() == 24, "U4SU2SU2<SharedCoeffs> -> U4SU2SU2<coeffs_t>");
+
+                // Fetch distinct cached, remapped, and analytic blocks while w1 stays live.
+                auto w2 = u4::wigU4SU2SU2db().get_U4SU2SU2(
+                    1, 0, 1, 2, 2, 1, 0, 1, 2, 2, 1, 0, 1, 2, 2);
+                auto w3 = u4::wigU4SU2SU2db().get_U4SU2SU2(
+                    1, 1, 0, 1, 1, 1, 0, 0, 1, 1, 2, 1, 0, 2, 2);
+                auto w4 = u4::wigU4SU2SU2db().get_U4SU2SU2(
+                    0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1);
+                require(!w2.empty() && !w3.empty() && !w4.empty(),
+                        "WigU4SU2SU2 auxiliary handles non-empty");
+                std::vector<double> snap2(w2.data().begin(), w2.data().end());
+                std::vector<double> snap3(w3.data().begin(), w3.data().end());
+                std::vector<double> snap4(w4.data().begin(), w4.data().end());
+
+                for (size_t i = 0; i < vec1.size(); ++i)
+                {
+                  near(w1[i], vec1[i], "w1 intact after subsequent WigU4SU2SU2 lookups");
+                  near(owned1[i], vec1[i], "owned1 matches w1");
+                }
+                near(w1(1, 0, 1, 2), owned1(1, 0, 1, 2),
+                     "non-const w1(...) matches owned1");
+#ifdef U4LIB_ENABLE_WIGU4SU2SU2_CACHE
+                auto w1_hit = u4::wigU4SU2SU2db().get_U4SU2SU2(
+                    2, 0, 2, 2, 2, 2, 0, 2, 2, 2, 2, 0, 2, 2, 2);
+                require(w1_hit.data().data() == ptr1,
+                        "WigU4SU2SU2 cache hit returns zero-copy shared buffer");
+#endif
+                // Clear cache and verify all live handles remain intact.
+                u4::wigU4SU2SU2db().clear();
+                for (size_t i = 0; i < vec1.size(); ++i)
+                  near(w1[i], vec1[i], "w1 survives wigU4SU2SU2db().clear()");
+                for (size_t i = 0; i < snap2.size(); ++i)
+                  near(w2[i], snap2[i], "w2 survives wigU4SU2SU2db().clear()");
+                for (size_t i = 0; i < snap3.size(); ++i)
+                  near(w3[i], snap3[i], "w3 survives wigU4SU2SU2db().clear()");
+                for (size_t i = 0; i < snap4.size(); ++i)
+                  near(w4[i], snap4[i], "w4 survives wigU4SU2SU2db().clear()");
+              });
   }
 } // namespace test

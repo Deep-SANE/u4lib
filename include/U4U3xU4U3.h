@@ -3040,7 +3040,7 @@ namespace u4
       // expand_to_uncoupled(HW(C), A, B) and E34E23E12 solve are minimal.
       auto rank = [](const u4::irrep& x, const u4::irrep& y, const u4::irrep& z)
       {
-        return std::tuple<int, int, uint32_t, uint32_t, uint32_t>(
+        return std::tuple<int, int, uint64_t, uint64_t, uint64_t>(
             is_analytic_wigu4u3(x, y, z) ? 0 : 1, -z.dim(), pack_su4(z),
             pack_su4(x), pack_su4(y));
       };

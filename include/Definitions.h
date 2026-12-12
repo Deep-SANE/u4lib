@@ -2,6 +2,7 @@
 #define U4LIB_GLOBAL_DEFINITIONS_H
 
 #include <iostream>
+#include <type_traits>
 
 #include <Eigen/Dense>
 
@@ -169,6 +170,16 @@ namespace u4
       assert(coeffs_.size() == ndi_.cardinality());
     }
 
+    template <typename U>
+      requires (!std::is_same_v<T, U> && std::is_convertible_v<const U&, T>)
+    U4SU2SU2(const U4SU2SU2<U>& other)
+      : coeffs_(static_cast<T>(other.data()))
+    {
+      ndi_.add_dimensions(other.zetaAmax(), other.zetaBmax(),
+                          other.zetaCmax(), other.etamax());
+      assert(coeffs_.size() == ndi_.cardinality());
+    }
+
     size_t size() const { return coeffs_.size(); }
   	bool empty() const { return coeffs_.empty(); }
   	const auto& data() const { return coeffs_; }
@@ -179,6 +190,7 @@ namespace u4
     size_t etamax() const { return ndi_.dimension(3); }
 
     double& operator[](size_t i)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       assert(i < coeffs_.size());
       return coeffs_[i];
@@ -191,6 +203,7 @@ namespace u4
     }
 
     double& operator()(size_t z1, size_t z2, size_t z3, size_t eta)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       std::array multi_index = {z1, z2, z3, eta};
       size_t i = ndi_.to_linear(multi_index);
@@ -204,32 +217,37 @@ namespace u4
       return operator[](i);
     }
 
-    U4SU2SU2& operator*=(double s) 
+    U4SU2SU2& operator*=(double s)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       for (auto& x : coeffs_) x *= s;
       return *this;
     }
 
-    U4SU2SU2 operator*(double s) const 
+    U4SU2SU2 operator*(double s) const
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       U4SU2SU2 result = *this;
       result *= s;
       return result;
     }
 
-    friend U4SU2SU2 operator*(double s, const U4SU2SU2& t) 
+    friend U4SU2SU2 operator*(double s, const U4SU2SU2& t)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(t.coeffs_[0])>>)
     {
       return t * s;
     }
 
-    U4SU2SU2& operator/=(double s) 
+    U4SU2SU2& operator/=(double s)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       assert(s != 0.0);
       for (auto& x : coeffs_) x /= s;
       return *this;
     }
 
-    U4SU2SU2 operator/(double s) const 
+    U4SU2SU2 operator/(double s) const
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       assert(s != 0.0);
       U4SU2SU2 result = *this;
@@ -285,6 +303,16 @@ namespace u4
       assert(coeffs_.size() == ndi_.cardinality());
     }
 
+    template <typename U>
+      requires (!std::is_same_v<T, U> && std::is_convertible_v<const U&, T>)
+    U4U6(const U4U6<U>& other)
+      : coeffs_(static_cast<T>(other.data()))
+    {
+      ndi_.add_dimensions(other.etaABmax(), other.etaAB_Cmax(),
+                          other.etaBCmax(), other.etaA_BCmax());
+      assert(coeffs_.size() == ndi_.cardinality());
+    }
+
     size_t size() const { return coeffs_.size(); }
   	bool empty() const { return coeffs_.empty(); }
   	const auto& data() const { return coeffs_; }
@@ -295,6 +323,7 @@ namespace u4
     size_t etaA_BCmax() const { return ndi_.dimension(3); }
 
     double& operator[](size_t i)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       assert(i < coeffs_.size());
       return coeffs_[i];
@@ -308,6 +337,7 @@ namespace u4
 
     double& operator()(size_t etaAB, size_t etaAB_C,
     				           size_t etaBC, size_t etaA_BC)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       std::array multi_index = {etaAB, etaAB_C, etaBC, etaA_BC};
       size_t i = ndi_.to_linear(multi_index);
@@ -370,6 +400,16 @@ namespace u4
       assert(coeffs_.size() == ndi_.cardinality());
     }
 
+    template <typename U>
+      requires (!std::is_same_v<T, U> && std::is_convertible_v<const U&, T>)
+    U4Z6(const U4Z6<U>& other)
+        : coeffs_(static_cast<T>(other.data()))
+    {
+      ndi_.add_dimensions(other.etaABmax(), other.etaAB_Cmax(),
+                          other.etaACmax(), other.etaAC_Bmax());
+      assert(coeffs_.size() == ndi_.cardinality());
+    }
+
     size_t size() const { return coeffs_.size(); }
   	bool empty() const { return coeffs_.empty(); }
   	const auto& data() const { return coeffs_; }
@@ -380,6 +420,7 @@ namespace u4
     size_t etaAC_Bmax() const { return ndi_.dimension(3); }
 
     double& operator[](size_t i)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       assert(i < coeffs_.size());
       return coeffs_[i];
@@ -393,6 +434,7 @@ namespace u4
 
     double& operator()(size_t etaAB, size_t etaAB_C,
     				           size_t etaAC, size_t etaAC_B)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       std::array multi_index = {etaAB, etaAB_C, etaAC, etaAC_B};
       size_t i = ndi_.to_linear(multi_index);
@@ -459,6 +501,16 @@ namespace u4
       assert(coeffs_.size() == ndi_.cardinality());
     }
 
+    template <typename U>
+      requires (!std::is_same_v<T, U> && std::is_convertible_v<const U&, T>)
+    U4U9(const U4U9<U>& other)
+        : coeffs_(static_cast<T>(other.data()))
+    {
+      ndi_.add_dimensions(other.etaACmax(), other.etaBDmax(), other.etaABCDmax(),
+                          other.etaABmax(), other.etaCDmax(), other.etaACBDmax());
+      assert(coeffs_.size() == ndi_.cardinality());
+    }
+
     size_t size() const { return coeffs_.size(); }
   	bool empty() const { return coeffs_.empty(); }
   	const auto& data() const { return coeffs_; }
@@ -471,6 +523,7 @@ namespace u4
     size_t etaACBDmax() const { return ndi_.dimension(5); }
 
     double& operator[](size_t i)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       assert(i < coeffs_.size());
       return coeffs_[i];
@@ -484,6 +537,7 @@ namespace u4
 
     double& operator()(size_t etaAC, size_t etaBD, size_t etaABCD, 
     				           size_t etaAB, size_t etaCD, size_t etaACBD)
+      requires (!std::is_const_v<std::remove_reference_t<decltype(coeffs_[0])>>)
     {
       std::array multi_index = {etaAC, etaBD, etaABCD, etaAB, etaCD, etaACBD};
       size_t i = ndi_.to_linear(multi_index);

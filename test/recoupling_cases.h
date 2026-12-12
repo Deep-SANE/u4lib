@@ -373,5 +373,143 @@ namespace test
                 for (size_t idx = 0; idx < z_sol.size(); ++idx)
                   near(z_db[idx], z_sol[idx], "U4 Z6->U6 unification m=2");
               });
+
+    suite.run("U9 zero-copy SharedCoeffs: simultaneous live handles and clear() safety",
+              [&]
+              {
+                u4::irrep z(0, 0, 0), o(1, 0, 1), a(1, 0, 0), c(0, 0, 1);
+                // Non-const handles ensure operator[] and operator() resolve to
+                // const overloads via C++20 requires constraints on U4U9<SharedCoeffs>.
+                auto u1 = u4::u4u9db().get_U4U9(
+                    o, o, o, o, o, o, o, o, o, 2, 2, 2, 2, 2, 2);
+                require(u1.size() == 64 && !u1.empty(), "U4 U9 handle u1 size");
+                const double* ptr1 = u1.data().data();
+                std::span<const double> sp1 = u1.data();
+                require(sp1.size() == 64 && sp1.data() == ptr1,
+                        "SharedCoeffs implicit std::span conversion");
+                std::vector<double> snap1(u1.data().begin(), u1.data().end());
+
+                // Fetch a second distinct block (exercising transpose path),
+                // its transpose, and a two-zero bypass block on the same thread
+                // while u1 remains live.
+                int eAB = u4::Eta(o, o, o), eCD = u4::Eta(a, c, o),
+                    eABCD = u4::Eta(o, o, o), eAC = u4::Eta(o, a, a),
+                    eBD = u4::Eta(o, c, c), eACBD = u4::Eta(a, c, o);
+                auto u2 = u4::u4u9db().get_U4U9(
+                    o, o, a, c, o, o, a, c, o, eAC, eBD, eABCD, eAB, eCD, eACBD);
+                auto u2_tr = u4::u4u9db().get_U4U9(
+                    o, a, o, c, a, c, o, o, o, eAB, eCD, eACBD, eAC, eBD, eABCD);
+                auto u3_z = u4::u4u9db().get_U4U9(
+                    o, z, o, z, o, o, o, z, o, 2, 1, 2, 1, 1, 1);
+                std::vector<double> snap2(u2.data().begin(), u2.data().end());
+                std::vector<double> snap2_tr(u2_tr.data().begin(), u2_tr.data().end());
+                std::vector<double> snap3(u3_z.data().begin(), u3_z.data().end());
+
+                // Verify u1 was not overwritten by subsequent lookups.
+                for (size_t i = 0; i < snap1.size(); ++i)
+                  near(u1[i], snap1[i], "u1 intact after subsequent U4 U9 lookups");
+                near(u1(1, 0, 1, 0, 1, 0),
+                     snap1[((((1 * 2 + 0) * 2 + 1) * 2 + 0) * 2 + 1) * 2 + 0],
+                     "non-const u1(...) matches snapshot");
+#ifdef U4LIB_ENABLE_U4U9_CACHE
+                auto u1_hit = u4::u4u9db().get_U4U9(
+                    o, o, o, o, o, o, o, o, o, 2, 2, 2, 2, 2, 2);
+                require(u1_hit.data().data() == ptr1,
+                        "U4 U9 cache hit returns zero-copy shared buffer");
+#endif
+                // Verify transpose symmetry directly across two live handles.
+                for (int id = 0; id < eAC; ++id)
+                  for (int ie = 0; ie < eBD; ++ie)
+                    for (int ic = 0; ic < eABCD; ++ic)
+                      for (int ia = 0; ia < eAB; ++ia)
+                        for (int ib = 0; ib < eCD; ++ib)
+                          for (int iff = 0; iff < eACBD; ++iff)
+                            near(u2(id, ie, ic, ia, ib, iff),
+                                 u2_tr(ia, ib, iff, id, ie, ic),
+                                 "Simultaneous live U4 U9 transpose handles");
+
+                // Clear the cache and verify all live handles remain valid.
+                u4::u4u9db().clear();
+                for (size_t i = 0; i < snap1.size(); ++i)
+                  near(u1[i], snap1[i], "u1 survives u4u9db().clear()");
+                for (size_t i = 0; i < snap2.size(); ++i)
+                  near(u2[i], snap2[i], "u2 survives u4u9db().clear()");
+                for (size_t i = 0; i < snap2_tr.size(); ++i)
+                  near(u2_tr[i], snap2_tr[i], "u2_tr survives u4u9db().clear()");
+                for (size_t i = 0; i < snap3.size(); ++i)
+                  near(u3_z[i], snap3[i], "two-zero u3_z survives u4u9db().clear()");
+              });
+
+    suite.run("U6/Z6 zero-copy SharedCoeffs: simultaneous live handles and clear() safety",
+              [&]
+              {
+                u4::irrep z(0, 0, 0), o(1, 0, 1), m(1, 1, 1);
+                // Non-const handles test C++20 requires constraints on U4U6/U4Z6<SharedCoeffs>.
+                auto u1 = u4::u4u6db().get_U4U6(o, o, o, o, o, 2, 2, o, 2, 2);
+                auto z1 = u4::u4z6db().get_U4Z6(o, o, o, o, o, 2, 2, o, 2, 2);
+                require(u1.size() == 16 && !u1.empty(), "U4 U6 handle u1 size");
+                require(z1.size() == 16 && !z1.empty(), "U4 Z6 handle z1 size");
+                const double* u1_ptr = u1.data().data();
+                const double* z1_ptr = z1.data().data();
+                std::span<const double> usp = u1.data();
+                std::span<const double> zsp = z1.data();
+                require(usp.size() == 16 && usp.data() == u1_ptr,
+                        "U4 U6 SharedCoeffs implicit std::span");
+                require(zsp.size() == 16 && zsp.data() == z1_ptr,
+                        "U4 Z6 SharedCoeffs implicit std::span");
+
+                // Legacy value conversions (used by SAM get_u4phi / vector callers).
+                std::vector<double> u1_snap = u4::u4u6db().get(o, o, o, o, o, 2, 2, o, 2, 2);
+                std::vector<double> z1_snap = u4::u4z6db().get(o, o, o, o, o, 2, 2, o, 2, 2);
+                u4::U4U6<u4::coeffs_t> u1_owned = u1;
+                u4::U4Z6<u4::coeffs_t> z1_owned = z1;
+                require(u1_owned.size() == 16 && z1_owned.size() == 16,
+                        "U4U6/U4Z6<SharedCoeffs> -> <coeffs_t>");
+
+                // Fetch reversed U6 (dim(AB)=64 > dim(BC)=15), Phi (A=0) Z6,
+                // and single-zero U6 blocks while u1/z1 stay live.
+                int eAB = u4::Eta(m, o, m), eABC = u4::Eta(m, o, m),
+                    eBC = u4::Eta(o, o, o), eABCr = u4::Eta(m, o, m);
+                auto u2 = u4::u4u6db().get_U4U6(m, o, m, o, m, eAB, eABC, o, eBC, eABCr);
+                auto z_phi = u4::u4z6db().get_U4Z6(o, z, o, o, o, 1, 2, o, 1, 2);
+                auto u_zero = u4::u4u6db().get_U4U6(z, o, o, o, o, 1, 2, o, 2, 1);
+                require(!u2.empty() && !z_phi.empty() && !u_zero.empty(),
+                        "U4 U6/Z6 auxiliary handles non-empty");
+                std::vector<double> u2_snap(u2.data().begin(), u2.data().end());
+                std::vector<double> phi_snap(z_phi.data().begin(), z_phi.data().end());
+                std::vector<double> uz_snap(u_zero.data().begin(), u_zero.data().end());
+
+                for (size_t i = 0; i < 16; ++i)
+                {
+                  near(u1[i], u1_snap[i], "u1 intact after subsequent U4 U6/Z6 lookups");
+                  near(z1[i], z1_snap[i], "z1 intact after subsequent U4 U6/Z6 lookups");
+                }
+                near(u1(1, 0, 1, 0), u1_owned(1, 0, 1, 0), "non-const u1(...)");
+                near(z1(1, 0, 1, 0), z1_owned(1, 0, 1, 0), "non-const z1(...)");
+#ifdef U4LIB_ENABLE_U4U6_CACHE
+                auto u1_hit = u4::u4u6db().get_U4U6(o, o, o, o, o, 2, 2, o, 2, 2);
+                require(u1_hit.data().data() == u1_ptr,
+                        "U4 U6 cache hit returns zero-copy shared buffer");
+#endif
+#ifdef U4LIB_ENABLE_U4Z6_CACHE
+                auto z1_hit = u4::u4z6db().get_U4Z6(o, o, o, o, o, 2, 2, o, 2, 2);
+                require(z1_hit.data().data() == z1_ptr,
+                        "U4 Z6 cache hit returns zero-copy shared buffer");
+#endif
+                // Clear both caches and verify all live handles survive intact.
+                u4::u4u6db().clear();
+                u4::u4z6db().clear();
+                for (size_t i = 0; i < 16; ++i)
+                {
+                  near(u1[i], u1_snap[i], "u1 survives clear()");
+                  near(z1[i], z1_snap[i], "z1 survives clear()");
+                }
+                for (size_t i = 0; i < u2_snap.size(); ++i)
+                  near(u2[i], u2_snap[i], "u2 survives clear()");
+                for (size_t i = 0; i < phi_snap.size(); ++i)
+                  near(z_phi[i], phi_snap[i], "z_phi survives clear()");
+                for (size_t i = 0; i < uz_snap.size(); ++i)
+                  near(u_zero[i], uz_snap[i], "u_zero survives clear()");
+              });
   }
 } // namespace test

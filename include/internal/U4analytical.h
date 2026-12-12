@@ -41,13 +41,13 @@ namespace u4
       return sign_pow(r.P1() + r.P3());
     }
 
-    // pack a normalized SU(4) irrep into a rank-ordered 32-bit key
-    inline uint32_t pack_su4(const u4::irrep& r)
+    // pack a normalized SU(4) irrep into a rank-ordered 64-bit key
+    inline uint64_t pack_su4(const u4::irrep& r)
     {
-      return (static_cast<uint32_t>(r.P1() + r.P2() + r.P3()) << 24) |
-             (static_cast<uint32_t>(r.P1()) << 16) |
-             (static_cast<uint32_t>(r.P2()) << 8) |
-             static_cast<uint32_t>(r.P3());
+      return (static_cast<uint64_t>(r.P1() + r.P2() + r.P3()) << 24) |
+             (static_cast<uint64_t>(r.P1()) << 16) |
+             (static_cast<uint64_t>(r.P2()) << 8) |
+             static_cast<uint64_t>(r.P3());
     }
 
   } // namespace detail

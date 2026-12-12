@@ -110,13 +110,32 @@ using namespace py::literals;
 namespace
 {
   // Copy a contiguous double range (std::vector or std::span) into an owning
-  // numpy array. Owning matters: U4U9 hands back a std::span view into a
-  // thread-local scratch buffer that the next DB call overwrites.
+  // numpy array.
   template <typename Range>
   py::array_t<double> to_numpy(const Range& r)
   {
     return py::array_t<double>(static_cast<py::ssize_t>(std::size(r)),
                                std::data(r));
+  }
+
+  // Zero-copy read-only numpy view over a SharedCoeffs buffer, kept alive by a
+  // py::capsule owning a shared_ptr copy so it remains valid across subsequent
+  // DB calls, clear(), and finalize().
+  py::array_t<double> to_numpy_shared(const utils::SharedCoeffs& sc)
+  {
+    if (sc.empty())
+      return py::array_t<double>(0);
+    auto* holder = new utils::SharedCoeffs::owner_type(sc.owner());
+    py::capsule base(holder, [](void* p) {
+      delete static_cast<utils::SharedCoeffs::owner_type*>(p);
+    });
+    py::array_t<double> arr(
+        {static_cast<py::ssize_t>(sc.size())},
+        {static_cast<py::ssize_t>(sizeof(double))},
+        sc.data(),
+        base);
+    arr.attr("flags").attr("writeable") = false;
+    return arr;
   }
 
   // __str__ from a type's C++ operator<<.
@@ -470,7 +489,7 @@ PYBIND11_MODULE(u4lib, m)
       .def("print", [](const U4U3_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U4U3_t>);
 
-  using U4SU2SU2_t = u4::U4SU2SU2<u4::coeffs_t>;
+  using U4SU2SU2_t = u4::U4SU2SU2<utils::SharedCoeffs>;
   py::class_<U4SU2SU2_t>(m, "U4SU2SU2")
       .def("size", &U4SU2SU2_t::size)
       .def("empty", &U4SU2SU2_t::empty)
@@ -484,11 +503,11 @@ PYBIND11_MODULE(u4lib, m)
            },
            "zetaA"_a, "zetaB"_a, "zetaC"_a, "eta"_a)
       .def("__getitem__", [](const U4SU2SU2_t& o, size_t i) { return o[i]; })
-      .def("data", [](const U4SU2SU2_t& o) { return to_numpy(o.data()); })
+      .def("data", [](const U4SU2SU2_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U4SU2SU2_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U4SU2SU2_t>);
 
-  using U4U6_t = u4::U4U6<u4::coeffs_t>;
+  using U4U6_t = u4::U4U6<utils::SharedCoeffs>;
   py::class_<U4U6_t>(m, "U4U6")
       .def("size", &U4U6_t::size)
       .def("empty", &U4U6_t::empty)
@@ -501,11 +520,11 @@ PYBIND11_MODULE(u4lib, m)
               size_t etaA_BC) { return o(etaAB, etaAB_C, etaBC, etaA_BC); },
            "etaAB"_a, "etaAB_C"_a, "etaBC"_a, "etaA_BC"_a)
       .def("__getitem__", [](const U4U6_t& o, size_t i) { return o[i]; })
-      .def("data", [](const U4U6_t& o) { return to_numpy(o.data()); })
+      .def("data", [](const U4U6_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U4U6_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U4U6_t>);
 
-  using U4Z6_t = u4::U4Z6<u4::coeffs_t>;
+  using U4Z6_t = u4::U4Z6<utils::SharedCoeffs>;
   py::class_<U4Z6_t>(m, "U4Z6")
       .def("size", &U4Z6_t::size)
       .def("empty", &U4Z6_t::empty)
@@ -518,11 +537,11 @@ PYBIND11_MODULE(u4lib, m)
               size_t etaAC_B) { return o(etaAB, etaAB_C, etaAC, etaAC_B); },
            "etaAB"_a, "etaAB_C"_a, "etaAC"_a, "etaAC_B"_a)
       .def("__getitem__", [](const U4Z6_t& o, size_t i) { return o[i]; })
-      .def("data", [](const U4Z6_t& o) { return to_numpy(o.data()); })
+      .def("data", [](const U4Z6_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U4Z6_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U4Z6_t>);
 
-  using U4U9_t = u4::U4U9<u4::coeffs_t>;
+  using U4U9_t = u4::U4U9<utils::SharedCoeffs>;
   py::class_<U4U9_t>(m, "U4U9")
       .def("size", &U4U9_t::size)
       .def("empty", &U4U9_t::empty)
@@ -539,7 +558,7 @@ PYBIND11_MODULE(u4lib, m)
            },
            "etaAC"_a, "etaBD"_a, "etaABCD"_a, "etaAB"_a, "etaCD"_a, "etaACBD"_a)
       .def("__getitem__", [](const U4U9_t& o, size_t i) { return o[i]; })
-      .def("data", [](const U4U9_t& o) { return to_numpy(o.data()); })
+      .def("data", [](const U4U9_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U4U9_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U4U9_t>);
 
@@ -599,8 +618,9 @@ PYBIND11_MODULE(u4lib, m)
              int P1b, int P2b, int P3b, int SSb, int TTb, int P1c, int P2c,
              int P3c, int SSc, int TTc) {
             require_init();
-            return to_numpy(db.get(P1a, P2a, P3a, SSa, TTa, P1b, P2b, P3b, SSb,
-                                   TTb, P1c, P2c, P3c, SSc, TTc));
+            return to_numpy_shared(
+                db.get(P1a, P2a, P3a, SSa, TTa, P1b, P2b, P3b, SSb,
+                       TTb, P1c, P2c, P3c, SSc, TTc));
           },
           "P1a"_a, "P2a"_a, "P3a"_a, "SSa"_a, "TTa"_a, "P1b"_a, "P2b"_a, "P3b"_a,
           "SSb"_a, "TTb"_a, "P1c"_a, "P2c"_a, "P3c"_a, "SSc"_a, "TTc"_a,
@@ -658,8 +678,8 @@ PYBIND11_MODULE(u4lib, m)
         "The global U(4) Z-coefficient database (singleton).");
 
   // ---- U(4) 9-irrep recoupling coefficients (U4U9) -------------------------
-  //  get_U4U9 returns a std::span view into a scratch buffer; we copy it into
-  //  an owning U4U9 so the Python object stays valid across DB calls.
+  //  get_U4U9 returns a zero-copy SharedCoeffs-backed U4U9 view that owns a
+  //  shared_ptr to the cached buffer and stays valid across DB calls and clear().
   py::class_<u4::U4U9_db, std::unique_ptr<u4::U4U9_db, py::nodelete>>(
       m, "U4U9_db")
       .def(
@@ -670,19 +690,14 @@ PYBIND11_MODULE(u4lib, m)
              const u4::irrep& u4ABCD, int etaACmax, int etaBDmax, int etaABCDmax,
              int etaABmax, int etaCDmax, int etaACBDmax) {
             require_init();
-            auto src =
-                db.get_U4U9(u4A, u4B, u4C, u4D, u4AB, u4CD, u4AC, u4BD, u4ABCD,
-                            etaACmax, etaBDmax, etaABCDmax, etaABmax, etaCDmax,
-                            etaACBDmax);
-            u4::coeffs_t buf(src.data().begin(), src.data().end());
-            return U4U9_t(std::move(buf), src.etaACmax(), src.etaBDmax(),
-                          src.etaABCDmax(), src.etaABmax(), src.etaCDmax(),
-                          src.etaACBDmax());
+            return db.get_U4U9(u4A, u4B, u4C, u4D, u4AB, u4CD, u4AC, u4BD,
+                               u4ABCD, etaACmax, etaBDmax, etaABCDmax, etaABmax,
+                               etaCDmax, etaACBDmax);
           },
           "u4A"_a, "u4B"_a, "u4C"_a, "u4D"_a, "u4AB"_a, "u4CD"_a, "u4AC"_a,
           "u4BD"_a, "u4ABCD"_a, "etaACmax"_a, "etaBDmax"_a, "etaABCDmax"_a,
           "etaABmax"_a, "etaCDmax"_a, "etaACBDmax"_a,
-          "Structured U4U9 recoupling object (owning copy).");
+          "Structured U4U9 recoupling object (zero-copy shared view).");
   m.def("u4u9db", &u4::u4u9db, py::return_value_policy::reference,
         "The global U(4) 9-irrep coefficient database (singleton).");
 }

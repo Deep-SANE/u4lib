@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <span>
 #include <utility>
 #include <vector>
@@ -21,6 +22,7 @@
 
 #include <U3_U9Coeffs.h>
 #include <ND.h>
+#include <SharedCoeffs.h>
 #include <so3Coeffs/SO3_CGC.h>
 #include <so3Coeffs/SO3_Racah.h>
 
@@ -29,7 +31,7 @@ namespace u4
   namespace detail
   {
     // Fetch a U(4) U6 coefficient (cached or direct depending on build flags).
-    inline U4U6<coeffs_t>
+    inline U4U6<utils::SharedCoeffs>
     fetch_u4u6(const u4::irrep& A, const u4::irrep& B, const u4::irrep& ABC,
                const u4::irrep& C, const u4::irrep& AB, int eAB, int eAB_C,
                const u4::irrep& BC, int eBC, int eA_BC)
@@ -41,13 +43,15 @@ namespace u4
       auto gA = u4::gelfandBasis(A), gB = u4::gelfandBasis(B),
            gABC = u4::gelfandBasis(ABC), gC = u4::gelfandBasis(C),
            gAB = u4::gelfandBasis(AB), gBC = u4::gelfandBasis(BC);
-      return u4::U6(A, gA, B, gB, ABC, gABC, C, gC, AB, gAB, eAB, eAB_C, BC,
-                    gBC, eBC, eA_BC);
+      auto u = u4::U6(A, gA, B, gB, ABC, gABC, C, gC, AB, gAB, eAB, eAB_C, BC,
+                      gBC, eBC, eA_BC);
+      return {utils::SharedCoeffs(coeffs_t(u.data())),
+              u.etaABmax(), u.etaAB_Cmax(), u.etaBCmax(), u.etaA_BCmax()};
 #endif
     }
 
     // Fetch a U(4) Z6 coefficient (cached or direct depending on build flags).
-    inline U4Z6<coeffs_t>
+    inline U4Z6<utils::SharedCoeffs>
     fetch_u4z6(const u4::irrep& B, const u4::irrep& A, const u4::irrep& ABC,
                const u4::irrep& C, const u4::irrep& AB, int eAB, int eAB_C,
                const u4::irrep& AC, int eAC, int eAC_B)
@@ -59,21 +63,21 @@ namespace u4
       auto gB = u4::gelfandBasis(B), gA = u4::gelfandBasis(A),
            gABC = u4::gelfandBasis(ABC), gC = u4::gelfandBasis(C),
            gAB = u4::gelfandBasis(AB), gAC = u4::gelfandBasis(AC);
-      return u4::Z6(B, gB, A, gA, ABC, gABC, C, gC, AB, gAB, eAB, eAB_C, AC,
-                    gAC, eAC, eAC_B);
+      auto z = u4::Z6(B, gB, A, gA, ABC, gABC, C, gC, AB, gAB, eAB, eAB_C, AC,
+                      gAC, eAC, eAC_B);
+      return {utils::SharedCoeffs(coeffs_t(z.data())),
+              z.etaABmax(), z.etaAB_Cmax(), z.etaACmax(), z.etaAC_Bmax()};
 #endif
     }
 
     // Fetch the m x m interchange matrix Phi(X, Y; Z) = Z6(X, 0, Z, Y; X, Y).
-    inline U4Z6<coeffs_t>
+    inline U4Z6<utils::SharedCoeffs>
     fetch_u4phi(const u4::irrep& X, const u4::irrep& Y, const u4::irrep& Z,
                 int m)
     {
       if (m == 1)
       {
-        U4Z6<coeffs_t> p(1, 1, 1, 1);
-        p[0] = phi4(X, Y, Z);
-        return p;
+        return {utils::SharedCoeffs(coeffs_t{phi4(X, Y, Z)}), 1, 1, 1, 1};
       }
       const u4::irrep z4(0, 0, 0);
       return fetch_u4z6(X, z4, Z, Y, X, 1, m, Y, 1, m);
@@ -464,57 +468,18 @@ namespace u4
     // using key_type = std::array<uint8_t, 27>;
     using key_type = std::tuple<uint64_t, uint64_t, uint64_t, uint32_t>;
     using value_type = coeffs_t;
+    using cached_type = std::shared_ptr<const value_type>;
+    using return_type = utils::SharedCoeffs;
 
 #ifdef U4LIB_ENABLE_U4U9_CACHE
-    utils::Cache<key_type, value_type> cache_;
-    using return_type = std::span<const double>;
-#else
-    using return_type = std::vector<double>;
+    utils::Cache<key_type, cached_type> cache_;
 #endif
-
-    inline static value_type* p_result_ = nullptr;
-#pragma omp threadprivate(p_result_)
 
   public:
-    static void initialize()
-    {
-      assert(p_result_ == nullptr);
-      p_result_ = new value_type;
-    }
-
-    static void finalize()
-    {
-      assert(p_result_ != nullptr);
-      delete p_result_;
-      p_result_ = nullptr;
-    }
-
-    static void initialize_thread()
-    {
-#ifdef USE_OPENMP
-      if (omp_get_thread_num() == 0)
-      {
-        assert(p_result_ != nullptr);
-      }
-      else
-      {
-        assert(p_result_ == nullptr);
-        p_result_ = new value_type;
-      }
-#endif
-    }
-
-    static void finalize_thread()
-    {
-#ifdef USE_OPENMP
-      if (omp_get_thread_num() != 0)
-      {
-        assert(p_result_ != nullptr);
-        delete p_result_;
-        p_result_ = nullptr;
-      }
-#endif
-    }
+    static void initialize() { }
+    static void finalize() { }
+    static void initialize_thread() { }
+    static void finalize_thread() { }
 
   private:
     // This class is a singleton, and cannot be instantiated directly:
@@ -522,7 +487,7 @@ namespace u4
     U4U9_db(const U4U9_db&) = delete;
     U4U9_db& operator=(const U4U9_db&) = delete;
 
-    static value_type compute(
+    static cached_type compute(
       const u4::irrep& u4A, const u4::irrep& u4B,
       const u4::irrep& u4C, const u4::irrep& u4D,
       const u4::irrep& u4AB, const u4::irrep& u4CD,
@@ -535,10 +500,11 @@ namespace u4
       // When U6/Z6 caches are enabled, U9 fetches cached U6/Z6 tables directly
       // and never reads the Gelfand bases.
       static const std::vector<u4::gelfand> empty_g;
-      return U9(u4A, empty_g, u4B, empty_g, u4C, empty_g, u4D, empty_g,
-                u4AB, empty_g, u4CD, empty_g, u4AC, empty_g, u4BD, empty_g,
-                u4ABCD, empty_g, etaABmax, etaCDmax, etaABCDmax, etaACmax,
-                etaBDmax, etaACBDmax).data();
+      return std::make_shared<const value_type>(
+          U9(u4A, empty_g, u4B, empty_g, u4C, empty_g, u4D, empty_g,
+             u4AB, empty_g, u4CD, empty_g, u4AC, empty_g, u4BD, empty_g,
+             u4ABCD, empty_g, etaABmax, etaCDmax, etaABCDmax, etaACmax,
+             etaBDmax, etaACBDmax).data());
 #else
       std::vector<u4::gelfand> gArrA = u4::gelfandBasis(u4A),
                                gArrB = u4::gelfandBasis(u4B),
@@ -550,10 +516,11 @@ namespace u4
                                gArrBD = u4::gelfandBasis(u4BD),
                                gArrABCD = u4::gelfandBasis(u4ABCD);
 
-      return U9(u4A, gArrA, u4B, gArrB, u4C, gArrC, u4D, gArrD, u4AB, gArrAB,
-                u4CD, gArrCD, u4AC, gArrAC, u4BD, gArrBD, u4ABCD, gArrABCD,
-                etaABmax, etaCDmax, etaABCDmax, etaACmax, etaBDmax,
-                etaACBDmax).data();
+      return std::make_shared<const value_type>(
+          U9(u4A, gArrA, u4B, gArrB, u4C, gArrC, u4D, gArrD, u4AB, gArrAB,
+             u4CD, gArrCD, u4AC, gArrAC, u4BD, gArrBD, u4ABCD, gArrABCD,
+             etaABmax, etaCDmax, etaABCDmax, etaACmax, etaBDmax,
+             etaACBDmax).data());
 #endif
     }
 
@@ -617,14 +584,14 @@ namespace u4
       {
         const size_t total = static_cast<size_t>(etaACmax) * etaBDmax *
                              etaABCDmax * etaABmax * etaCDmax * etaACBDmax;
-        p_result_->assign(total, 0.0);
+        value_type buf(total, 0.0);
         if (zA && zD)
         {
-          (*p_result_)[0] = detail::phi4(u4B, u4C, u4ABCD);
+          buf[0] = detail::phi4(u4B, u4C, u4ABCD);
         }
         else
         {
-          U4U9<std::span<double>> view(*p_result_, etaACmax, etaBDmax,
+          U4U9<std::span<double>> view(buf, etaACmax, etaBDmax,
                                        etaABCDmax, etaABmax, etaCDmax,
                                        etaACBDmax);
           int mode = (zB && zD) ? 0 : (zA && zC) ? 1 : (zA && zB) ? 2 : (zC && zD) ? 3 : 4;
@@ -634,7 +601,7 @@ namespace u4
           else if (mode == 3) for (int i = 0; i < etaABmax; ++i) view(0, 0, 0, i, 0, i) = 1.0;
           else for (int i = 0; i < etaABCDmax; ++i) view(0, 0, i, 0, 0, i) = 1.0;
         }
-        return *p_result_;
+        return return_type(std::move(buf));
       }
 
 #ifdef U4LIB_ENABLE_U4U9_CACHE
@@ -681,14 +648,15 @@ namespace u4
       {
         // Exact transpose symmetry (B, AB, CD) <-> (C, AC, BD) holds for ALL m
         // and preserves the small-operator / large-ABCD orientation of U9.
-        const std::array<uint32_t, 3> cur_side = {
+        const std::array<uint64_t, 3> cur_side = {
             detail::pack_su4(u4B), detail::pack_su4(u4AB), detail::pack_su4(u4CD)};
-        const std::array<uint32_t, 3> tr_side = {
+        const std::array<uint64_t, 3> tr_side = {
             detail::pack_su4(u4C), detail::pack_su4(u4AC), detail::pack_su4(u4BD)};
         if (tr_side < cur_side)
         {
           const key_type key = make_key(u4A, u4C, u4B, u4D, u4AC, u4BD, u4AB,
                                         u4CD, u4ABCD);
+          cached_type src_ptr;
           auto producer = [&u4A, &u4B, &u4C, &u4D, &u4AB, &u4CD, &u4AC, &u4BD,
                            &u4ABCD, etaABmax, etaCDmax, etaABCDmax, etaACmax,
                            etaBDmax, etaACBDmax](key_type)
@@ -697,65 +665,49 @@ namespace u4
                            etaACmax, etaBDmax, etaACBDmax, etaABmax, etaCDmax,
                            etaABCDmax);
           };
-          auto accessor = [etaACmax, etaBDmax, etaABCDmax, etaABmax, etaCDmax,
-                           etaACBDmax](const auto& element)
-          {
-            const auto& src = element.second;
-            p_result_->resize(src.size());
-            const U4U9<std::span<const double>> s(
-                src, etaABmax, etaCDmax, etaACBDmax, etaACmax, etaBDmax,
-                etaABCDmax);
-            U4U9<std::span<double>> dst(
-                *p_result_, etaACmax, etaBDmax, etaABCDmax, etaABmax, etaCDmax,
-                etaACBDmax);
-            for (int d = 0; d < etaACmax; ++d)
-              for (int e = 0; e < etaBDmax; ++e)
-                for (int c = 0; c < etaABCDmax; ++c)
-                  for (int a = 0; a < etaABmax; ++a)
-                    for (int b = 0; b < etaCDmax; ++b)
-                      for (int f = 0; f < etaACBDmax; ++f)
-                        dst(d, e, c, a, b, f) = s(a, b, f, d, e, c);
-          };
+          auto accessor = [&src_ptr](const auto& element)
+          { src_ptr = element.second; };
           cache_.visit(key, producer, accessor);
-        }
-        else
-        {
-          const key_type key = make_key(u4A, u4B, u4C, u4D, u4AB, u4CD, u4AC,
-                                        u4BD, u4ABCD);
-          auto producer = [&u4A, &u4B, &u4C, &u4D, &u4AB, &u4CD, &u4AC, &u4BD,
-                           &u4ABCD, etaABmax, etaCDmax, etaABCDmax, etaACmax,
-                           etaBDmax, etaACBDmax](key_type)
-          {
-            return compute(u4A, u4B, u4C, u4D, u4AB, u4CD, u4AC, u4BD, u4ABCD,
-                           etaABmax, etaCDmax, etaABCDmax, etaACmax, etaBDmax,
-                           etaACBDmax);
-          };
-          auto accessor = [](const auto& element) { *p_result_ = element.second; };
-          cache_.visit(key, producer, accessor);
-        }
-      }
-      else
-      {
-        const key_type key = make_key(u4A, u4B, u4C, u4D, u4AB, u4CD, u4AC,
-                                      u4BD, u4ABCD);
-        auto producer = [&u4A, &u4B, &u4C, &u4D, &u4AB, &u4CD, &u4AC, &u4BD,
-                         &u4ABCD, etaABmax, etaCDmax, etaABCDmax, etaACmax,
-                         etaBDmax, etaACBDmax](key_type)
-        {
-          return compute(u4A, u4B, u4C, u4D, u4AB, u4CD, u4AC, u4BD, u4ABCD,
-                         etaABmax, etaCDmax, etaABCDmax, etaACmax, etaBDmax,
-                         etaACBDmax);
-        };
-        auto accessor = [](const auto& element) { *p_result_ = element.second; };
-        cache_.visit(key, producer, accessor);
-      }
-#else
-      *p_result_ = compute(u4A, u4B, u4C, u4D, u4AB, u4CD, u4AC, u4BD, u4ABCD,
-                           etaABmax, etaCDmax, etaABCDmax,
-                           etaACmax, etaBDmax, etaACBDmax);
-#endif
 
-      return *p_result_;
+          const auto& src = *src_ptr;
+          value_type dst_vec(src.size());
+          const U4U9<std::span<const double>> s(
+              src, etaABmax, etaCDmax, etaACBDmax, etaACmax, etaBDmax,
+              etaABCDmax);
+          U4U9<std::span<double>> dst(
+              dst_vec, etaACmax, etaBDmax, etaABCDmax, etaABmax, etaCDmax,
+              etaACBDmax);
+          for (int d = 0; d < etaACmax; ++d)
+            for (int e = 0; e < etaBDmax; ++e)
+              for (int c = 0; c < etaABCDmax; ++c)
+                for (int a = 0; a < etaABmax; ++a)
+                  for (int b = 0; b < etaCDmax; ++b)
+                    for (int f = 0; f < etaACBDmax; ++f)
+                      dst(d, e, c, a, b, f) = s(a, b, f, d, e, c);
+          return return_type(std::move(dst_vec));
+        }
+      }
+
+      const key_type key = make_key(u4A, u4B, u4C, u4D, u4AB, u4CD, u4AC,
+                                    u4BD, u4ABCD);
+      cached_type ptr;
+      auto producer = [&u4A, &u4B, &u4C, &u4D, &u4AB, &u4CD, &u4AC, &u4BD,
+                       &u4ABCD, etaABmax, etaCDmax, etaABCDmax, etaACmax,
+                       etaBDmax, etaACBDmax](key_type)
+      {
+        return compute(u4A, u4B, u4C, u4D, u4AB, u4CD, u4AC, u4BD, u4ABCD,
+                       etaABmax, etaCDmax, etaABCDmax, etaACmax, etaBDmax,
+                       etaACBDmax);
+      };
+      auto accessor = [&ptr](const auto& element) { ptr = element.second; };
+      cache_.visit(key, producer, accessor);
+      return return_type(std::move(ptr));
+#else
+      return return_type(
+          compute(u4A, u4B, u4C, u4D, u4AB, u4CD, u4AC, u4BD, u4ABCD,
+                  etaABmax, etaCDmax, etaABCDmax,
+                  etaACmax, etaBDmax, etaACBDmax));
+#endif
     }
 
     // TO BE REMOVED IN THE FUTURE:
@@ -792,6 +744,8 @@ namespace u4
 
 #ifdef U4LIB_ENABLE_U4U9_CACHE
     void clear() { cache_.clear(); }
+#else
+    void clear() { }
 #endif
   };
 
