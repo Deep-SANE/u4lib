@@ -20,31 +20,24 @@ namespace u4
   {
 
     Eigen::MatrixXd RME(bra.zeta(), ket.zeta());
+    RME.setZero();
 
     // running through the multiplicity labels
     for (int i = 0; i < bra.zeta(); i++)
       bra_zeta.push_back(i);
     for (int j = 0; j < ket.zeta(); j++)
       ket_zeta.push_back(j);
+
+    if (bra.irr() != ket.irr() || bra.SS() != ket.SS() || bra.TT() != ket.TT())
+      return RME;
+
+    // Note that my convention for reduced matrix elements follows a
+    // standard convention, which involves an extra factor of
+    // sqrt((2S+1)(2T+1))
+    const double val = std::sqrt(bra.SS() / 2.0 * (bra.SS() / 2.0 + 1.0) *
+                                 (bra.SS() + 1.0) * (bra.TT() + 1.0));
     for (int i = 0; i < RME.rows(); i++)
-    {
-      for (int j = 0; j < RME.cols(); j++)
-      {
-        if (bra.SS() != ket.SS() || bra.TT() != ket.TT() || i != j)
-        {
-          RME(i, j) = 0.0;
-        }
-        else
-        {
-          // Note that my convention for reduced matrix elements follows a
-          // standard convention, which involves an extra factor of
-          // sqrt((2S+1)(2T+1))
-          RME(i, j) =
-              std::sqrt(bra.SS() / 2.0 * (bra.SS() / 2.0 + 1.0) * (bra.SS() + 1.0) *
-                        (bra.TT() + 1.0)); // sqrt(S*(S+1)*(2S+1)*(2T+1))
-        }
-      }
-    }
+      RME(i, i) = val;
 
     return RME;
   }
@@ -55,30 +48,24 @@ namespace u4
   {
 
     Eigen::MatrixXd RME(bra.zeta(), ket.zeta());
+    RME.setZero();
 
     // running through the multiplicity labels
     for (int i = 0; i < bra.zeta(); i++)
       bra_zeta.push_back(i);
     for (int j = 0; j < ket.zeta(); j++)
       ket_zeta.push_back(j);
+
+    if (bra.irr() != ket.irr() || bra.SS() != ket.SS() || bra.TT() != ket.TT())
+      return RME;
+
+    // Note that my convention for reduced matrix elements follows a
+    // standard convention, which involves an extra factor of
+    // sqrt((2S+1)(2T+1))
+    const double val = std::sqrt(bra.TT() / 2.0 * (bra.TT() / 2.0 + 1.0) *
+                                 (bra.TT() + 1.0) * (bra.SS() + 1.0));
     for (int i = 0; i < RME.rows(); i++)
-    {
-      for (int j = 0; j < RME.cols(); j++)
-      {
-        if (bra.SS() != ket.SS() || bra.TT() != ket.TT() || i != j)
-        {
-          RME(i, j) = 0.0;
-        }
-        else
-        {
-          // Note that my convention for reduced matrix elements follows a
-          // standard convention, which involves an extra factor of sqrt(2T+1)
-          RME(i, j) =
-              std::sqrt(bra.TT() / 2.0 * (bra.TT() / 2.0 + 1.0) * (bra.TT() + 1.0) *
-                        (bra.SS() + 1.0)); // sqrt(T*(T+1)*(2T+1)*(2S+1))
-        }
-      }
-    }
+      RME(i, i) = val;
 
     return RME;
   }
@@ -103,6 +90,13 @@ namespace u4
 
     for (int j = 0; j < kz; j++)
       ket_zeta.push_back(j);
+
+    // SU(4) generator selection rules: same irrep, non-empty multiplicities,
+    // and rank-(1, 1) triangle rules |S' - S| <= 1 <= S' + S, |T' - T| <= 1 <= T' + T.
+    if (bra.irr() != ket.irr() || bz == 0 || kz == 0 ||
+        std::abs(ss) > 2 || std::abs(tt) > 2 ||
+        bra.SS() + ket.SS() < 2 || bra.TT() + ket.TT() < 2)
+      return RME;
 
     // compute non-zero RME's
     if (ss == 2 && tt == 2)
@@ -295,9 +289,11 @@ namespace u4
       auto [ket_indices, ket_coeffs] =
         u4::phys_to_cano(ket, ket.SS(), ket.TT(), ket_gArr);
 
+      // 1 / (S * T) = 4 / (SS * TT), so sqrt(1 / (SS * TT)) already absorbs
+      // the 1/2 from U_{0,0} = (1/2)(E11 - E22 - E33 + E44).
       double c =
           std::sqrt((bra.SS() + 1.0) * (bra.TT() + 1.0) * (ket.SS() / 2.0 + 1.0) *
-                    (ket.TT() / 2.0 + 1.0) / ket.SS() / ket.TT()) / 2.0;
+                    (ket.TT() / 2.0 + 1.0) / ket.SS() / ket.TT());
 
       // running through the gelfand states
       for (int k = 0; k < ket_indices.size(); k++)
@@ -361,20 +357,64 @@ namespace u4
       }
     }
 
-    else if ((ss == 2 && tt == -2) || (ss == 0 && tt == 2))
+    else if (ss == 0 && tt == 2)
     {
+      // Direct evaluation from U_{0,+1} = (E34 - E12) / sqrt(2) at MS=S, MT=T+1
+      // (avoids swapping SS <-> TT, which rotates the multiplicity basis zeta > 1).
+      std::vector<u4::gelfand> bra_gArr = u4::gelfandBasis(bra.irr());
+      auto [bra_indices, bra_coeffs] =
+        u4::phys_to_cano(bra, bra.SS(), bra.TT(), bra_gArr);
 
-      u4::physicalvector new_bra(bra.irr(), bra.TT(), bra.SS()),
-          new_ket(ket.irr(), ket.TT(), ket.SS());
-      std::vector<int> new_bra_zeta, new_ket_zeta;
+      std::vector<u4::gelfand> ket_gArr = u4::gelfandBasis(ket.irr());
+      auto [ket_indices, ket_coeffs] =
+        u4::phys_to_cano(ket, ket.SS(), ket.TT(), ket_gArr);
 
-      RME = RME_U(new_bra, new_ket, new_bra_zeta, new_ket_zeta);
-      bra_zeta = new_bra_zeta;
-      ket_zeta = new_ket_zeta;
+      double c = std::sqrt((bra.SS() + 1.0) * (bra.TT() + 1.0) *
+                           (ket.SS() / 2.0 + 1.0) / ket.SS());
+
+      for (int k = 0; k < ket_indices.size(); k++)
+      {
+        const auto& ket_g = ket_gArr[ket_indices[k]];
+
+        for (int b = 0; b < bra_indices.size(); b++)
+        {
+          const auto& bra_g = bra_gArr[bra_indices[b]];
+          // E34
+          if (u4::E34_13(ket_g, bra_g))
+          {
+            for (int i = 0; i < bz; i++)
+              for (int j = 0; j < kz; j++)
+                RME(i, j) += c * bra_coeffs(b, i) * ket_coeffs(k, j) *
+                             ket_g.e34_13();
+          }
+          else if (u4::E34_23(ket_g, bra_g))
+          {
+            for (int i = 0; i < bz; i++)
+              for (int j = 0; j < kz; j++)
+                RME(i, j) += c * bra_coeffs(b, i) * ket_coeffs(k, j) *
+                             ket_g.e34_23();
+          }
+          else if (u4::E34_33(ket_g, bra_g))
+          {
+            for (int i = 0; i < bz; i++)
+              for (int j = 0; j < kz; j++)
+                RME(i, j) += c * bra_coeffs(b, i) * ket_coeffs(k, j) *
+                             ket_g.e34_33();
+          }
+          // -E12
+          else if (u4::E12(ket_g, bra_g))
+          {
+            for (int i = 0; i < bz; i++)
+              for (int j = 0; j < kz; j++)
+                RME(i, j) -= c * bra_coeffs(b, i) * ket_coeffs(k, j) *
+                             ket_g.e12();
+          }
+        }
+      }
     }
 
-    else if ((ss == 0 && tt == -2) || (ss == -2 && tt == 0) ||
-             (ss == -2 && tt == -2))
+    else if ((ss == 2 && tt == -2) || (ss == 0 && tt == -2) ||
+             (ss == -2 && tt == 0) || (ss == -2 && tt == -2))
     {
 
       std::vector<int> new_bra_zeta, new_ket_zeta;

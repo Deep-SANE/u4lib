@@ -185,6 +185,56 @@ namespace test
             require(kz_U[i] == i, "RME_U ket_zeta zero-based");
           }
           require(rme_U.rows() == z && rme_U.cols() == z, "RME_U shape");
+
+          // Exact matrix SU(4) Casimir sum rule:
+          //   2 * [S(S+1) I + T(T+1) I + sum_{S',T'} U^T U / ((2S+1)(2T+1))] = C2 * I
+          // Validates all 9 (ss,tt) branches, ss==0/tt==0 normalization, S=0/T=0
+          // zero guards, and consistent zeta multiplicity basis for zeta >= 2.
+          for (const auto& ir_c : std::vector<u4::irrep>{
+                   {1, 0, 0}, {1, 1, 0}, {2, 1, 0}, {1, 1, 1}, {2, 1, 2}})
+          {
+            auto pb = u4::physicalBasis(ir_c);
+            const double expected_c2 = ir_c.C2();
+            for (auto ket : pb)
+            {
+              const int kz = ket.zeta();
+              const double S = ket.SS() / 2.0;
+              const double T = ket.TT() / 2.0;
+              Eigen::MatrixXd u2 = Eigen::MatrixXd::Zero(kz, kz);
+              for (auto bra : pb)
+              {
+                std::vector<int> bz_t, kz_t;
+                auto U = u4::RME_U(bra, ket, bz_t, kz_t);
+                require(U.allFinite(), "RME_U finite on all (bra, ket) pairs");
+                u2 += U.transpose() * U;
+              }
+              u2 /= static_cast<double>((ket.SS() + 1) * (ket.TT() + 1));
+              Eigen::MatrixXd c2_mat =
+                  2.0 * ((S * (S + 1.0) + T * (T + 1.0)) *
+                             Eigen::MatrixXd::Identity(kz, kz) +
+                         u2);
+              near((c2_mat - expected_c2 * Eigen::MatrixXd::Identity(kz, kz))
+                       .norm(),
+                   0.0, "SU(4) Casimir sum rule 2(S^2+T^2+U^2)=C2*I", 1e-10, 0.0);
+            }
+          }
+
+          // Cross-irrep RME_S/T/U vanish; U4U3 default & forbidden etamax == 0
+          u4::physicalvector p_other(u4::irrep(1, 0, 0), 1, 1);
+          std::vector<int> b0, k0;
+          near(u4::RME_S(p, p_other, b0, k0).norm(), 0.0, "RME_S cross-irrep zero");
+          near(u4::RME_T(p, p_other, b0, k0).norm(), 0.0, "RME_T cross-irrep zero");
+          near(u4::RME_U(p, p_other, b0, k0).norm(), 0.0, "RME_U cross-irrep zero");
+          u4::U4U3<u4::coeffs_t> empty_u4u3;
+          require(empty_u4u3.etamax() == 0 && empty_u4u3.rhomax() == 0,
+                  "Default U4U3 has zero etamax/rhomax");
+          auto forb_u4u3 = u4::wigU4U3db().get_U4U3(
+              1, 0, 0, 0, 1, 0, 0,
+              0, 0, 0, 0, 0, 0, 0,
+              2, 0, 0, 0, 2, 0, 0);
+          require(forb_u4u3.empty() && forb_u4u3.etamax() == 0 &&
+                      forb_u4u3.rhomax() == 0,
+                  "Forbidden get_U4U3 has etamax == 0 and rhomax == 0");
         });
 
     suite.run("Phase 4: phys_to_cano recurrences and WigU4SU2SU2 scalar/symmetry fast paths",

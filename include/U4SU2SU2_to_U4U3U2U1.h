@@ -629,7 +629,8 @@ namespace u4
         u4::phys_to_cano(p_conj, -MMS, -MMT, gArr_conj);
 
       auto canoBasis = u4::expand_to_gelfand(MMS, MMT, gArr);
-      Eigen::MatrixXd transformation(canoBasis.size(), p.zeta());
+      Eigen::MatrixXd transformation =
+          Eigen::MatrixXd::Zero(canoBasis.size(), p.zeta());
 
       for (size_t i = 0; i < canoBasis.size(); i++)
       {

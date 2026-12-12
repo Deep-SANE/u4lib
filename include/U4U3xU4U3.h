@@ -268,8 +268,9 @@ namespace u4
                       const std::vector<u4::gelfand>& gArr1,
                       const std::vector<u4::gelfand>& gArr2)
   {
-    int x = gArr1[0].n14() + gArr1[0].n24() + gArr1[0].n34() + gArr2[0].n14() +
-            gArr2[0].n24() + gArr2[0].n34() - g3.n14() - g3.n24() - g3.n34();
+    int x = gArr1[0].n14() + gArr1[0].n24() + gArr1[0].n34() + gArr1[0].n44() +
+            gArr2[0].n14() + gArr2[0].n24() + gArr2[0].n34() + gArr2[0].n44() -
+            g3.n14() - g3.n24() - g3.n34() - g3.n44();
 
     assert(x % 4 == 0);
 
@@ -3389,17 +3390,15 @@ namespace u4
       Eigen::MatrixXd mat = get(n14a, n24a, n34a, n44a, n13a, n23a, n33a,
                                 n14b, n24b, n34b, n44b, n13b, n23b, n33b,
                                 n14c, n24c, n34c, n44c, n13c, n23c, n33c);
-      // cols() == etamax; keep >= 1 so an empty (forbidden) result does not
-      // divide by zero in U4U3::rhomax().
-      const size_t etamax =
-          mat.cols() > 0 ? static_cast<size_t>(mat.cols()) : size_t{1};
-      return U4U3<coeffs_t>(std::move(mat), etamax);
+      return U4U3<coeffs_t>(std::move(mat), static_cast<size_t>(mat.cols()));
     }
 
     friend WigU4U3_db& wigU4U3db();
 
 #ifdef U4LIB_ENABLE_WIGU4U3_CACHE
     void clear() { cache_.clear(); }
+#else
+    void clear() {}
 #endif
   };
 

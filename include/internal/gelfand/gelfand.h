@@ -736,7 +736,8 @@ namespace u4
       template <typename T>
       static double sqrt_num_den(T num, T den)
       {
-        assert(num >= 0);
+        if (num == 0) return 0.0;
+        assert(num > 0);
         assert(den > 0);
 
         double d = static_cast<double>(num) / static_cast<double>(den);

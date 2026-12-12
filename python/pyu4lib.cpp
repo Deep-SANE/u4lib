@@ -383,7 +383,7 @@ PYBIND11_MODULE(u4lib, m)
            }),
            "irrep"_a, "SS"_a, "TT"_a)
       .def("irr", &u4::physicalvector::irr,
-           py::return_value_policy::reference_internal, "The U(4) irrep.")
+           py::return_value_policy::copy, "The U(4) irrep.")
       .def("P1", &u4::physicalvector::P1)
       .def("P2", &u4::physicalvector::P2)
       .def("P3", &u4::physicalvector::P3)
@@ -475,16 +475,33 @@ PYBIND11_MODULE(u4lib, m)
   // ==========================================================================
   // U4U3: coefficients over (rho, eta). WigU4U3_db.get returns the same data as
   // a 2-D numpy array directly; this container is here for family consistency.
+  auto checked_index = [](py::ssize_t i, size_t n) -> size_t {
+    if (i < 0) i += static_cast<py::ssize_t>(n);
+    if (i < 0 || static_cast<size_t>(i) >= n) throw py::index_error();
+    return static_cast<size_t>(i);
+  };
+  auto check_dim = [](size_t idx, size_t limit) {
+    if (idx >= limit) throw py::index_error();
+  };
+
   using U4U3_t = u4::U4U3<u4::coeffs_t>;
   py::class_<U4U3_t>(m, "U4U3")
       .def("size", &U4U3_t::size)
+      .def("__len__", &U4U3_t::size)
       .def("empty", &U4U3_t::empty)
       .def("etamax", &U4U3_t::etamax)
       .def("rhomax", &U4U3_t::rhomax)
       .def("__call__",
-           [](const U4U3_t& o, size_t rho, size_t eta) { return o(rho, eta); },
+           [check_dim](const U4U3_t& o, size_t rho, size_t eta) {
+             check_dim(rho, o.rhomax());
+             check_dim(eta, o.etamax());
+             return o(rho, eta);
+           },
            "rho"_a, "eta"_a)
-      .def("__getitem__", [](const U4U3_t& o, size_t i) { return o[i]; })
+      .def("__getitem__",
+           [checked_index](const U4U3_t& o, py::ssize_t i) {
+             return o[checked_index(i, o.size())];
+           })
       .def("data", [](const U4U3_t& o) { return to_numpy(o.data()); })
       .def("print", [](const U4U3_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U4U3_t>);
@@ -492,17 +509,26 @@ PYBIND11_MODULE(u4lib, m)
   using U4SU2SU2_t = u4::U4SU2SU2<utils::SharedCoeffs>;
   py::class_<U4SU2SU2_t>(m, "U4SU2SU2")
       .def("size", &U4SU2SU2_t::size)
+      .def("__len__", &U4SU2SU2_t::size)
       .def("empty", &U4SU2SU2_t::empty)
       .def("zetaAmax", &U4SU2SU2_t::zetaAmax)
       .def("zetaBmax", &U4SU2SU2_t::zetaBmax)
       .def("zetaCmax", &U4SU2SU2_t::zetaCmax)
       .def("etamax", &U4SU2SU2_t::etamax)
       .def("__call__",
-           [](const U4SU2SU2_t& o, size_t z1, size_t z2, size_t z3, size_t eta) {
+           [check_dim](const U4SU2SU2_t& o, size_t z1, size_t z2, size_t z3,
+                       size_t eta) {
+             check_dim(z1, o.zetaAmax());
+             check_dim(z2, o.zetaBmax());
+             check_dim(z3, o.zetaCmax());
+             check_dim(eta, o.etamax());
              return o(z1, z2, z3, eta);
            },
            "zetaA"_a, "zetaB"_a, "zetaC"_a, "eta"_a)
-      .def("__getitem__", [](const U4SU2SU2_t& o, size_t i) { return o[i]; })
+      .def("__getitem__",
+           [checked_index](const U4SU2SU2_t& o, py::ssize_t i) {
+             return o[checked_index(i, o.size())];
+           })
       .def("data", [](const U4SU2SU2_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U4SU2SU2_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U4SU2SU2_t>);
@@ -510,16 +536,26 @@ PYBIND11_MODULE(u4lib, m)
   using U4U6_t = u4::U4U6<utils::SharedCoeffs>;
   py::class_<U4U6_t>(m, "U4U6")
       .def("size", &U4U6_t::size)
+      .def("__len__", &U4U6_t::size)
       .def("empty", &U4U6_t::empty)
       .def("etaABmax", &U4U6_t::etaABmax)
       .def("etaAB_Cmax", &U4U6_t::etaAB_Cmax)
       .def("etaBCmax", &U4U6_t::etaBCmax)
       .def("etaA_BCmax", &U4U6_t::etaA_BCmax)
       .def("__call__",
-           [](const U4U6_t& o, size_t etaAB, size_t etaAB_C, size_t etaBC,
-              size_t etaA_BC) { return o(etaAB, etaAB_C, etaBC, etaA_BC); },
+           [check_dim](const U4U6_t& o, size_t etaAB, size_t etaAB_C,
+                       size_t etaBC, size_t etaA_BC) {
+             check_dim(etaAB, o.etaABmax());
+             check_dim(etaAB_C, o.etaAB_Cmax());
+             check_dim(etaBC, o.etaBCmax());
+             check_dim(etaA_BC, o.etaA_BCmax());
+             return o(etaAB, etaAB_C, etaBC, etaA_BC);
+           },
            "etaAB"_a, "etaAB_C"_a, "etaBC"_a, "etaA_BC"_a)
-      .def("__getitem__", [](const U4U6_t& o, size_t i) { return o[i]; })
+      .def("__getitem__",
+           [checked_index](const U4U6_t& o, py::ssize_t i) {
+             return o[checked_index(i, o.size())];
+           })
       .def("data", [](const U4U6_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U4U6_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U4U6_t>);
@@ -527,16 +563,26 @@ PYBIND11_MODULE(u4lib, m)
   using U4Z6_t = u4::U4Z6<utils::SharedCoeffs>;
   py::class_<U4Z6_t>(m, "U4Z6")
       .def("size", &U4Z6_t::size)
+      .def("__len__", &U4Z6_t::size)
       .def("empty", &U4Z6_t::empty)
       .def("etaABmax", &U4Z6_t::etaABmax)
       .def("etaAB_Cmax", &U4Z6_t::etaAB_Cmax)
       .def("etaACmax", &U4Z6_t::etaACmax)
       .def("etaAC_Bmax", &U4Z6_t::etaAC_Bmax)
       .def("__call__",
-           [](const U4Z6_t& o, size_t etaAB, size_t etaAB_C, size_t etaAC,
-              size_t etaAC_B) { return o(etaAB, etaAB_C, etaAC, etaAC_B); },
+           [check_dim](const U4Z6_t& o, size_t etaAB, size_t etaAB_C,
+                       size_t etaAC, size_t etaAC_B) {
+             check_dim(etaAB, o.etaABmax());
+             check_dim(etaAB_C, o.etaAB_Cmax());
+             check_dim(etaAC, o.etaACmax());
+             check_dim(etaAC_B, o.etaAC_Bmax());
+             return o(etaAB, etaAB_C, etaAC, etaAC_B);
+           },
            "etaAB"_a, "etaAB_C"_a, "etaAC"_a, "etaAC_B"_a)
-      .def("__getitem__", [](const U4Z6_t& o, size_t i) { return o[i]; })
+      .def("__getitem__",
+           [checked_index](const U4Z6_t& o, py::ssize_t i) {
+             return o[checked_index(i, o.size())];
+           })
       .def("data", [](const U4Z6_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U4Z6_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U4Z6_t>);
@@ -544,6 +590,7 @@ PYBIND11_MODULE(u4lib, m)
   using U4U9_t = u4::U4U9<utils::SharedCoeffs>;
   py::class_<U4U9_t>(m, "U4U9")
       .def("size", &U4U9_t::size)
+      .def("__len__", &U4U9_t::size)
       .def("empty", &U4U9_t::empty)
       .def("etaACmax", &U4U9_t::etaACmax)
       .def("etaBDmax", &U4U9_t::etaBDmax)
@@ -552,12 +599,22 @@ PYBIND11_MODULE(u4lib, m)
       .def("etaCDmax", &U4U9_t::etaCDmax)
       .def("etaACBDmax", &U4U9_t::etaACBDmax)
       .def("__call__",
-           [](const U4U9_t& o, size_t etaAC, size_t etaBD, size_t etaABCD,
-              size_t etaAB, size_t etaCD, size_t etaACBD) {
+           [check_dim](const U4U9_t& o, size_t etaAC, size_t etaBD,
+                       size_t etaABCD, size_t etaAB, size_t etaCD,
+                       size_t etaACBD) {
+             check_dim(etaAC, o.etaACmax());
+             check_dim(etaBD, o.etaBDmax());
+             check_dim(etaABCD, o.etaABCDmax());
+             check_dim(etaAB, o.etaABmax());
+             check_dim(etaCD, o.etaCDmax());
+             check_dim(etaACBD, o.etaACBDmax());
              return o(etaAC, etaBD, etaABCD, etaAB, etaCD, etaACBD);
            },
            "etaAC"_a, "etaBD"_a, "etaABCD"_a, "etaAB"_a, "etaCD"_a, "etaACBD"_a)
-      .def("__getitem__", [](const U4U9_t& o, size_t i) { return o[i]; })
+      .def("__getitem__",
+           [checked_index](const U4U9_t& o, py::ssize_t i) {
+             return o[checked_index(i, o.size())];
+           })
       .def("data", [](const U4U9_t& o) { return to_numpy_shared(o.data()); })
       .def("print", [](const U4U9_t& o) { o.print(); }, "Print formatted coefficients.")
       .def("__str__", &to_str<U4U9_t>);

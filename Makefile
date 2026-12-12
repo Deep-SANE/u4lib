@@ -25,7 +25,7 @@ all:
 
 .PHONY: config reconfigure
 config reconfigure:
-	@bash $(CONFIG_DIR)/configure.sh $(CONFIG_ARGS)
+	@bash "$(CONFIG_DIR)/configure.sh" $(CONFIG_ARGS)
 
 .PHONY: test
 test:
@@ -48,17 +48,17 @@ install: all
 	fi; \
 	echo "Installing u4lib headers to $$prefix/include"; \
 	mkdir -p "$$prefix/include"; \
-	cp -R $(U4LIB_ROOT)/include/. "$$prefix/include/"; \
+	cp -R "$(U4LIB_ROOT)/include/." "$$prefix/include/"; \
 	echo "Done. Downstream builds: add -I$$prefix/include"
 
 .PHONY: clean
 clean:
-	rm -rf $(U4LIB_ROOT)/bin
-	rm -f $(U4LIB_ROOT)/python/u4lib.so $(U4LIB_ROOT)/python/u4lib.d
+	rm -rf "$(U4LIB_ROOT)/bin"
+	rm -f "$(U4LIB_ROOT)/python/u4lib.so" "$(U4LIB_ROOT)/python/u4lib.d"
 	$(MAKE) -C src clean 2>/dev/null || true
 	$(MAKE) -C test clean 2>/dev/null || true
 	$(MAKE) -C python clean 2>/dev/null || true
 
 .PHONY: distclean
 distclean: clean
-	rm -f $(CONFIG_DIR)/config.generated.mk
+	rm -f "$(CONFIG_DIR)/config.generated.mk"

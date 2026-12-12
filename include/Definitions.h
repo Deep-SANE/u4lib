@@ -47,7 +47,7 @@ namespace u4
   class U4U3
   {
   	T coeffs_;
-    size_t etamax_;
+    size_t etamax_ = 0;
 
   public:
   	U4U3() = default;
@@ -71,7 +71,7 @@ namespace u4
   	const auto& data() const { return coeffs_; }
 
     size_t etamax() const { return etamax_; }
-  	size_t rhomax() const { return coeffs_.size() / etamax_; }
+  	size_t rhomax() const { return etamax_ ? coeffs_.size() / etamax_ : 0; }
 
   	double& operator[](size_t i)
   	{
